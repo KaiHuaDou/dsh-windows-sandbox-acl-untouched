@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Windows Medium sandbox",
+    "description": "Runs DSH's Windows ACL sandbox without writing Low integrity labels and explicitly sets the restricted token to Medium. Keeps WRITE_RESTRICTED, workspace capability SIDs, and the Everyone delete-child deny. Read-only loses the Low MIC layer and is not equivalent isolation. Includes version/FFI checks and native diagnostics."
+  }
+}

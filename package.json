@@ -1,0 +1,50 @@
+{
+  "name": "dsh-windows-medium-sandbox",
+  "version": "0.1.0",
+  "description": "Runs DSH's Windows ACL sandbox at Medium integrity without writing Low mandatory labels, with fail-closed compatibility checks and native diagnostics.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./preload": "./preload.cjs",
+    "./diagnose": "./diagnose.cjs",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "preload.cjs",
+    "diagnose.cjs",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "NOTICE",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "windows",
+    "sandbox",
+    "acl",
+    "integrity-level"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check preload.cjs && node --check diagnose.cjs",
+    "test": "node --test tests/unit.test.cjs",
+    "test:dsh": "node --test tests/integration.test.cjs",
+    "diagnose": "node diagnose.cjs --full"
+  }
+}

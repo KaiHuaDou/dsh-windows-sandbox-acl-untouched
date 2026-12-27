@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const name = 'dsh-windows-medium-sandbox'
+
+const PRELOAD_SOURCE = fileURLToPath(new URL('./preload.cjs', import.meta.url))
+const require = createRequire(import.meta.url)
+const preload = require('./preload.cjs')
+
+function dshPackageDir() {
+  const installDir = process.env.DSH_INSTALL_DIR
+  if (typeof installDir !== 'string' || installDir.length === 0) return undefined
+  try {
+    return resolve(installDir)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Copy the preload to a stable, whitespace-free path. NODE_OPTIONS splits on whitespace, and the
+ * original plugin path may live under a profile or workspace containing spaces.
+ */
+function runnerPreloadPath() {
+  const source = readFileSync(PRELOAD_SOURCE)
+  const digest = createHash('sha256').update(source).digest('hex').slice(0, 16)
+  const dir = join(tmpdir(), 'dsh-windows-medium-sandbox')
+  mkdirSync(dir, { recursive: true })
+  const destination = join(dir, `preload-${digest}.cjs`)
+  if (!existsSync(destination) || !readFileSync(destination).equals(source)) {
+    copyFileSync(PRELOAD_SOURCE, destination)
+  }
+  if (/\s/.test(destination)) {
+    throw new Error(`dsh-windows-medium-sandbox: preload path contains whitespace and cannot be passed through NODE_OPTIONS: ${destination}`)
+  }
+  return destination
+}
+
+function nodeOptionsTokens() {
+  return (process.env.NODE_OPTIONS ?? '').split(/\s+/).filter(Boolean)
+}
+
+function ensureNodeOptions(preloadPath) {
+  const arg = `--require=${preloadPath}`
+  const tokens = nodeOptionsTokens()
+  if (!tokens.includes(arg)) tokens.push(arg)
+  process.env.NODE_OPTIONS = tokens.join(' ')
+  return arg
+}
+
+function removeNodeOptions(arg) {
+  if (!arg) return
+  const tokens = nodeOptionsTokens()
+  const next = tokens.filter(token => token !== arg)
+  const value = next.join(' ')
+  if (value) process.env.NODE_OPTIONS = value
+  else delete process.env.NODE_OPTIONS
+}
+
+/**
+ * When DSH is not active under Windows there is no ACL sandbox to convert.
+ */
+export function apply(ctx) {
+  if (process.platform !== 'win32') return
+
+  let nodeOptionArg
+  let installed = false
+  try {
+    preload.activate({
+      role: 'host',
+      dshPackageDir: dshPackageDir(),
+      // The host has DSH_INSTALL_DIR. Refuse activation when the running DSH version cannot be
+      // established instead of patching a possibly different installation.
+      allowInferredDshVersion: false,
+    })
+    installed = true
+    const preloadPath = runnerPreloadPath()
+    nodeOptionArg = ensureNodeOptions(preloadPath)
+    const state = preload.getState()
+
+    const message = `active — workspace integrity labels are never written; sandbox tokens are explicitly Medium; DLL/API table hooks ready for DSH ${state.info.dshVersion}`
+    if (typeof ctx.logger?.info === 'function') ctx.logger.info(message)
+    else console.log(`[${name}] ${message}`)
+
+    const warning = 'read-only and workspace-write no longer have the Low mandatory-integrity layer; '
+      + 'writes outside the workspace to objects whose DACL grants Everyone write are no longer stopped by MIC. '
+      + 'This is a Medium-integrity compatibility mode, not equivalent isolation to stock DSH.'
+    if (typeof ctx.logger?.warn === 'function') ctx.logger.warn(warning)
+    else console.warn(`[${name}] ${warning}`)
+
+    ctx.effect(() => () => {
+      // Existing in-flight runners keep their own preload until exit. New commands see the stock
+      // policy again because every installed wrapper checks active state before altering a call.
+      removeNodeOptions(nodeOptionArg)
+      preload.deactivate()
+    })
+  } catch (error) {
+    removeNodeOptions(nodeOptionArg)
+    if (installed) preload.deactivate()
+    throw error
+  }
+}
