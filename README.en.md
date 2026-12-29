@@ -1,4 +1,4 @@
-# dsh-windows-medium-sandbox
+# dsh-windows-sandbox-acl-untouched
 
 Makes DSH's Windows ACL sandbox **never modify any permission on the workspace folder or its children**: no Low labels, no capability allow ACE, no Everyone deny ACE, and no revocations.
 

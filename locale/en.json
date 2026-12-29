@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Windows Medium sandbox",
+    "title": "Windows ACL untouched sandbox",
     "description": "Makes DSH's Windows ACL sandbox never modify any workspace permission: no labels, capability allow ACEs, deny ACEs, or revocations. workspace-write reuses the caller's existing DACL in the restricted token, so it can write any location the signed-in user can write; read-only still denies workspace writes but loses the Low MIC layer. Includes version/FFI checks and native diagnostics."
   }
 }

@@ -1,4 +1,4 @@
-# dsh-windows-medium-sandbox
+# dsh-windows-sandbox-acl-untouched
 
 让 DSH 的 Windows ACL 沙箱**绝不修改工作区文件夹（及其子项）的任何权限**：不写 Low 标签，不加 Capability ACE，不加 Everyone 拒绝 ACE，也不撤销任何现有权限。
 
@@ -27,7 +27,7 @@
 ## 安装与启用
 
 1. 打开 DSH 的 **插件 / Plugins**，选择 **添加本地插件**，指向此目录。
-2. 启用 `dsh-windows-medium-sandbox`，然后启动一个新会话。
+2. 启用 `dsh-windows-sandbox-acl-untouched`，然后启动一个新会话。
 3. 确认插件状态为已激活。不要同时启用 `dsh-acl-sandbox-patch`，两者会争用同一组 Hook 和 `NODE_OPTIONS`。
 
 插件只在 Windows 生效；在其他平台为空操作。禁用插件后，新命令恢复 DSH 原始行为；已启动的 runner 会在其退出前继续使用已加载的策略。

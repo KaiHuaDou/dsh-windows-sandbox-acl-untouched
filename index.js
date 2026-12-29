@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const name = 'dsh-windows-medium-sandbox'
+export const name = 'dsh-windows-sandbox-acl-untouched'
 
 const PRELOAD_SOURCE = fileURLToPath(new URL('./preload.cjs', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -28,14 +28,14 @@ function dshPackageDir() {
 function runnerPreloadPath() {
   const source = readFileSync(PRELOAD_SOURCE)
   const digest = createHash('sha256').update(source).digest('hex').slice(0, 16)
-  const dir = join(tmpdir(), 'dsh-windows-medium-sandbox')
+  const dir = join(tmpdir(), 'dsh-windows-sandbox-acl-untouched')
   mkdirSync(dir, { recursive: true })
   const destination = join(dir, `preload-${digest}.cjs`)
   if (!existsSync(destination) || !readFileSync(destination).equals(source)) {
     copyFileSync(PRELOAD_SOURCE, destination)
   }
   if (/\s/.test(destination)) {
-    throw new Error(`dsh-windows-medium-sandbox: preload path contains whitespace and cannot be passed through NODE_OPTIONS: ${destination}`)
+    throw new Error(`dsh-windows-sandbox-acl-untouched: preload path contains whitespace and cannot be passed through NODE_OPTIONS: ${destination}`)
   }
   return destination
 }

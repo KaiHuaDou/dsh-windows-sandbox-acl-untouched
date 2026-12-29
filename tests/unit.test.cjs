@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 
 const preload = require('../preload.cjs')
-const { MediumSandboxCompatibilityError } = preload
+const { AclUntouchedSandboxError } = preload
 
 function makeHookState(extra = {}) {
   return {
@@ -72,7 +72,7 @@ test('binding signatures fail closed when a target shape changes', () => {
   ]) {
     assert.throws(
       () => preload.assertBindingSignature(...args),
-      error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH',
+      error => error instanceof AclUntouchedSandboxError && error.code === 'DSH_ACL_UNTOUCHED_ABI_MISMATCH',
     )
   }
 })
@@ -92,7 +92,7 @@ test('API table wrapping uses camelCase sandbox properties and fails closed when
   assert.equal(preload.wrapApiTable(api, state), false)
   assert.throws(
     () => preload.assertApiTablePatched({}),
-    error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_TABLE_PATCH_INCOMPLETE',
+    error => error instanceof AclUntouchedSandboxError && error.code === 'DSH_ACL_UNTOUCHED_TABLE_PATCH_INCOMPLETE',
   )
 })
 
@@ -253,7 +253,7 @@ test('GetNamedSecurityInfoW forwards label-only and query-error paths untouched'
 })
 
 test('temporary package resolution, fingerprinting and compatibility failures are deterministic', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'medium-sandbox-unit-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acl-untouched-unit-'))
   try {
     fs.mkdirSync(path.join(dir, 'src'))
     for (const file of preload.FINGERPRINT_FILES) fs.writeFileSync(path.join(dir, file), `fixture:${file}`)
@@ -264,21 +264,21 @@ test('temporary package resolution, fingerprinting and compatibility failures ar
     assert.equal(first, second)
     assert.throws(
       () => preload.verifyCompatibility(dir, { role: 'runner', dshVersion: '0.4.0-rc.1' }),
-      error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_SOURCE_MISMATCH',
+      error => error instanceof AclUntouchedSandboxError && error.code === 'DSH_ACL_UNTOUCHED_SOURCE_MISMATCH',
     )
     assert.throws(
       () => preload.verifyCompatibility(dir, { role: 'host', dshVersion: '0.4.2' }),
-      error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_UNSUPPORTED_DSH',
+      error => error instanceof AclUntouchedSandboxError && error.code === 'DSH_ACL_UNTOUCHED_UNSUPPORTED_DSH',
     )
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: preload.SANDBOX_PACKAGE, version: '0.4.0' }))
     assert.throws(
       () => preload.verifyCompatibility(dir, { role: 'host', dshVersion: '0.4.0-rc.1' }),
-      error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_UNSUPPORTED_SANDBOX_VERSION',
+      error => error instanceof AclUntouchedSandboxError && error.code === 'DSH_ACL_UNTOUCHED_UNSUPPORTED_SANDBOX_VERSION',
     )
     fs.rmSync(path.join(dir, 'src', 'acl.ts'))
     assert.throws(
       () => preload.computeSourceFingerprint(dir),
-      error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_SOURCE_MISSING',
+      error => error instanceof AclUntouchedSandboxError && error.code === 'DSH_ACL_UNTOUCHED_SOURCE_MISSING',
     )
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })

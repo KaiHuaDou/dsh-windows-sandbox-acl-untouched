@@ -23,7 +23,7 @@ test('actual DSH installation matches the reviewed version and source fingerprin
 
 test('one changed upstream source byte refuses compatibility', { skip: skipReason }, () => {
   const sourceDir = preload.resolveSandboxPackage()
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'medium-sandbox-mutated-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acl-untouched-mutated-'))
   try {
     fs.copyFileSync(path.join(sourceDir, 'package.json'), path.join(dir, 'package.json'))
     for (const file of preload.FINGERPRINT_FILES) {
@@ -34,11 +34,11 @@ test('one changed upstream source byte refuses compatibility', { skip: skipReaso
     fs.appendFileSync(path.join(dir, 'src', 'acl.ts'), '\n// simulated upstream change\n')
     assert.throws(
       () => preload.verifyCompatibility(dir, { role: 'host', dshVersion: '0.4.0-rc.1' }),
-      error => error.code === 'DSH_MEDIUM_SANDBOX_SOURCE_MISMATCH',
+      error => error.code === 'DSH_ACL_UNTOUCHED_SOURCE_MISMATCH',
     )
     assert.throws(
       () => preload.verifyCompatibility(dir, { role: 'host', dshVersion: '0.4.2' }),
-      error => error.code === 'DSH_MEDIUM_SANDBOX_UNSUPPORTED_DSH',
+      error => error.code === 'DSH_ACL_UNTOUCHED_UNSUPPORTED_DSH',
     )
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -112,12 +112,12 @@ test('host entry activates, injects NODE_OPTIONS, and rolls back cleanly', { ski
   }
   try {
     const host = await import(pathToFileURL(path.join(__dirname, '..', 'index.js')).href)
-    assert.equal(host.name, 'dsh-windows-medium-sandbox')
+    assert.equal(host.name, 'dsh-windows-sandbox-acl-untouched')
     await host.apply(ctx)
     assert.equal(preload.getState().active, true)
     assert.equal(preload.getState().tablePatched, true)
     assert.equal(preload.getState().esmTablePatched, true)
-    assert.match(process.env.NODE_OPTIONS ?? '', /--require=.*dsh-windows-medium-sandbox.*preload-.*\.cjs/u)
+    assert.match(process.env.NODE_OPTIONS ?? '', /--require=.*dsh-windows-sandbox-acl-untouched.*preload-.*\.cjs/u)
     assert.ok(messages.some(message => message.includes('active')))
     assert.ok(messages.some(message => message.includes('workspace permissions are never modified')))
     assert.ok(messages.some(message => message.includes('workspace-write can write anything')))

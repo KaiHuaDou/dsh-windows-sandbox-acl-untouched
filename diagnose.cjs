@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * dsh-windows-medium-sandbox — native diagnostic.
+ * dsh-windows-sandbox-acl-untouched — native diagnostic.
  *
  * Run with `--full` to exercise the reviewed DSH Windows sandbox code in an isolated temporary
  * workspace: real security descriptors, the host-side capability grant, the actual runner in
@@ -31,7 +31,7 @@ if (!process.versions.electron && process.env.DSH_NODE_EXECUTABLE && fs.existsSy
 
 const preload = require('./preload.cjs')
 
-const PREFIX = 'DSH_MEDIUM_SANDBOX_PROBE_RESULT '
+const PREFIX = 'DSH_ACL_UNTOUCHED_PROBE_RESULT '
 
 function parseArgs(argv) {
   const options = { full: false, json: false, keep: false, help: false }
@@ -205,7 +205,7 @@ function parseProbe(stdout) {
 }
 
 function appendNodeOption(existing, preloadPath) {
-  const tokens = String(existing ?? '').split(/\s+/u).filter(Boolean).filter(token => !token.includes('dsh-windows-medium-sandbox'))
+  const tokens = String(existing ?? '').split(/\s+/u).filter(Boolean).filter(token => !token.includes('dsh-windows-sandbox-acl-untouched'))
   tokens.push(`--require=${preloadPath}`)
   return tokens.join(' ')
 }
@@ -221,7 +221,7 @@ function childEnvironment(baseEnv, preloadPath, traceFile) {
   }
   env.ELECTRON_RUN_AS_NODE = '1'
   env.NODE_OPTIONS = appendNodeOption(baseEnv.NODE_OPTIONS, preloadPath)
-  env.WINDOWS_MEDIUM_SANDBOX_TRACE = traceFile
+  env.WINDOWS_ACL_UNTOUCHED_TRACE = traceFile
   return env
 }
 
@@ -297,7 +297,7 @@ function buildChecks(result) {
 
 function printHuman(result) {
   const line = (text = '') => process.stdout.write(`${text}\n`)
-  line('DSH Windows Medium Sandbox 诊断')
+  line('DSH Windows ACL 原样沙箱诊断')
   line('=================================')
   line('兼容性：' + (result.compatibility.ok ? '通过' : '失败'))
   line(`  DSH=${result.compatibility.info.dshVersion}，sandbox=${result.compatibility.info.sandboxPackageVersion}`)
@@ -362,7 +362,7 @@ async function main() {
   let exitCode = 0
   try {
     if (options.full) {
-      base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-medium-sandbox-diagnose-'))
+      base = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-acl-untouched-diagnose-'))
       const workspace = path.join(base, 'workspace')
       const runnerTemp = path.join(base, 'runner-temp')
       const outsideNormal = path.join(base, 'outside-normal')
@@ -521,6 +521,6 @@ async function main() {
 main().then((exitCode) => {
   process.exitCode = exitCode
 }, (error) => {
-  process.stderr.write(`dsh-windows-medium-sandbox diagnostic failed: ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
+  process.stderr.write(`dsh-windows-sandbox-acl-untouched diagnostic failed: ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
   process.exitCode = 1
 })

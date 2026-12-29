@@ -1,7 +1,7 @@
 'use strict'
 
 /**
- * dsh-windows-medium-sandbox — preload core.
+ * dsh-windows-sandbox-acl-untouched — preload core.
  *
  * This file is deliberately self-contained and dependency-free: the host entry copies it to a
  * whitespace-free path and adds `--require=<copy>` to NODE_OPTIONS for the DSH sandbox runner.
@@ -19,7 +19,7 @@ const crypto = require('node:crypto')
 const { createRequire } = require('node:module')
 const { pathToFileURL } = require('node:url')
 
-const PLUGIN_ID = 'dsh-windows-medium-sandbox'
+const PLUGIN_ID = 'dsh-windows-sandbox-acl-untouched'
 const SANDBOX_PACKAGE = '@deepseek-ai/dsh-sandbox-windows-acl'
 const DSH_PACKAGE = '@deepseek-ai/dsh'
 
@@ -53,8 +53,8 @@ const SE_GROUP_INTEGRITY = 0x20
 const WRITE_RESTRICTED = 0x8
 const LOW_INTEGRITY_RID = 4096
 const MEDIUM_INTEGRITY_RID = 8192
-const TRACE_ENV = 'WINDOWS_MEDIUM_SANDBOX_TRACE'
-const PACKAGE_DIR_ENV = 'WINDOWS_MEDIUM_SANDBOX_PACKAGE_DIR'
+const TRACE_ENV = 'WINDOWS_ACL_UNTOUCHED_TRACE'
+const PACKAGE_DIR_ENV = 'WINDOWS_ACL_UNTOUCHED_PACKAGE_DIR'
 
 // Upstream exposes camelCase properties on the cached binding table; Koffi binds the native
 // functions by their Win32 names. Keep both spellings explicit so an existing table is wrapped.
@@ -66,10 +66,10 @@ const API_TARGETS = Object.freeze({
 })
 const TARGET_NAMES = new Set(Object.values(API_TARGETS))
 
-class MediumSandboxCompatibilityError extends Error {
-  constructor(message, code = 'DSH_MEDIUM_SANDBOX_INCOMPATIBLE') {
+class AclUntouchedSandboxError extends Error {
+  constructor(message, code = 'DSH_ACL_UNTOUCHED_INCOMPATIBLE') {
     super(`${PLUGIN_ID}: ${message}`)
-    this.name = 'MediumSandboxCompatibilityError'
+    this.name = 'AclUntouchedSandboxError'
     this.code = code
   }
 }
@@ -196,11 +196,11 @@ function resolveSandboxPackage(options = {}) {
     if (isPackageDir(candidate, SANDBOX_PACKAGE)) return candidate
   }
 
-  throw new MediumSandboxCompatibilityError(
+  throw new AclUntouchedSandboxError(
     `cannot locate ${SANDBOX_PACKAGE}. Set ${PACKAGE_DIR_ENV} to the installed package directory. `
       + `resourcesPath=${String(process.resourcesPath)}; execPath=${process.execPath}; argv1=${String(process.argv[1])}; `
       + `tried=${candidates.slice(-12).join(' | ')}`,
-    'DSH_MEDIUM_SANDBOX_PACKAGE_NOT_FOUND',
+    'DSH_ACL_UNTOUCHED_PACKAGE_NOT_FOUND',
   )
 }
 
@@ -252,9 +252,9 @@ function computeSourceFingerprint(packageDir) {
     try {
       bytes = fs.readFileSync(full)
     } catch (error) {
-      throw new MediumSandboxCompatibilityError(
+      throw new AclUntouchedSandboxError(
         `cannot read reviewed upstream source ${file}: ${error instanceof Error ? error.message : String(error)}`,
-        'DSH_MEDIUM_SANDBOX_SOURCE_MISSING',
+        'DSH_ACL_UNTOUCHED_SOURCE_MISSING',
       )
     }
     hash.update(`${file}\0${bytes.length}\0`)
@@ -274,15 +274,15 @@ function verifyCompatibility(packageDir, options = {}) {
   try {
     sandboxManifest = readJson(path.join(packageDir, 'package.json'))
   } catch (error) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `cannot read ${SANDBOX_PACKAGE}/package.json: ${error instanceof Error ? error.message : String(error)}`,
-      'DSH_MEDIUM_SANDBOX_MANIFEST_MISSING',
+      'DSH_ACL_UNTOUCHED_MANIFEST_MISSING',
     )
   }
   if (sandboxManifest.name !== SANDBOX_PACKAGE) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `${packageDir} is not ${SANDBOX_PACKAGE} (found ${String(sandboxManifest.name)})`,
-      'DSH_MEDIUM_SANDBOX_WRONG_PACKAGE',
+      'DSH_ACL_UNTOUCHED_WRONG_PACKAGE',
     )
   }
 
@@ -295,9 +295,9 @@ function verifyCompatibility(packageDir, options = {}) {
   }
   if (!dsh) {
     if (role === 'host' || options.allowInferredDshVersion === false) {
-      throw new MediumSandboxCompatibilityError(
+      throw new AclUntouchedSandboxError(
         'cannot determine the installed DSH version; refusing to patch an unverified installation',
-        'DSH_MEDIUM_SANDBOX_DSH_VERSION_UNKNOWN',
+        'DSH_ACL_UNTOUCHED_DSH_VERSION_UNKNOWN',
       )
     }
     dsh = { version: sandboxManifest.version, dir: null }
@@ -309,24 +309,24 @@ function verifyCompatibility(packageDir, options = {}) {
 
   const supported = SUPPORTED_DSH[dsh.version]
   if (!supported) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `unsupported DSH version ${dsh.version}; reviewed versions: ${Object.keys(SUPPORTED_DSH).join(', ')}`,
-      'DSH_MEDIUM_SANDBOX_UNSUPPORTED_DSH',
+      'DSH_ACL_UNTOUCHED_UNSUPPORTED_DSH',
     )
   }
   if (sandboxManifest.version !== supported.sandboxPackageVersion) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `DSH ${dsh.version} requires ${SANDBOX_PACKAGE} ${supported.sandboxPackageVersion}, found ${String(sandboxManifest.version)}`,
-      'DSH_MEDIUM_SANDBOX_UNSUPPORTED_SANDBOX_VERSION',
+      'DSH_ACL_UNTOUCHED_UNSUPPORTED_SANDBOX_VERSION',
     )
   }
 
   const fingerprint = computeSourceFingerprint(packageDir)
   if (fingerprint !== supported.sourceFingerprint) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `upstream source fingerprint mismatch for DSH ${dsh.version}: expected ${supported.sourceFingerprint}, found ${fingerprint}. `
       + 'Refusing to install partial hooks; review the upstream changes and update the plugin first.',
-      'DSH_MEDIUM_SANDBOX_SOURCE_MISMATCH',
+      'DSH_ACL_UNTOUCHED_SOURCE_MISMATCH',
     )
   }
 
@@ -359,10 +359,10 @@ function isSandboxCallerStack(stack) {
  */
 function assertBindingSignature(name, convention, result, args) {
   if (typeof convention !== 'string' || !convention.includes('__stdcall')) {
-    throw new MediumSandboxCompatibilityError(`unexpected calling convention for ${name}: ${String(convention)}`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+    throw new AclUntouchedSandboxError(`unexpected calling convention for ${name}: ${String(convention)}`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
   }
   if (!Array.isArray(args)) {
-    throw new MediumSandboxCompatibilityError(`expected an argument-type array for ${name}`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+    throw new AclUntouchedSandboxError(`expected an argument-type array for ${name}`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
   }
   const expectations = {
     SetNamedSecurityInfoW: { result: 'uint32', count: 7, text: { 0: 'str16', 1: 'int', 2: 'uint32' } },
@@ -371,18 +371,18 @@ function assertBindingSignature(name, convention, result, args) {
     CreateRestrictedToken: { result: 'int', count: 9, text: { 1: 'uint32', 2: 'uint32', 4: 'uint32', 6: 'uint32' } },
   }
   const expected = expectations[name]
-  if (!expected) throw new MediumSandboxCompatibilityError(`unsupported target binding ${name}`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+  if (!expected) throw new AclUntouchedSandboxError(`unsupported target binding ${name}`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
   if (result !== expected.result || args.length !== expected.count) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `binding signature changed for ${name}: expected ${expected.result}(${expected.count} args), found ${String(result)}(${args.length} args)`,
-      'DSH_MEDIUM_SANDBOX_ABI_MISMATCH',
+      'DSH_ACL_UNTOUCHED_ABI_MISMATCH',
     )
   }
   for (const [index, expectedType] of Object.entries(expected.text)) {
     if (args[Number(index)] !== expectedType) {
-      throw new MediumSandboxCompatibilityError(
+      throw new AclUntouchedSandboxError(
         `binding argument ${index} changed for ${name}: expected ${expectedType}, found ${String(args[Number(index)])}`,
-        'DSH_MEDIUM_SANDBOX_ABI_MISMATCH',
+        'DSH_ACL_UNTOUCHED_ABI_MISMATCH',
       )
     }
   }
@@ -398,7 +398,7 @@ function ensureMediumSid(hookState) {
   if (hookState.mediumSid) return hookState.mediumSid
   const koffi = hookState.koffi
   if (!koffi || typeof koffi.alloc !== 'function') {
-    throw new MediumSandboxCompatibilityError('Koffi is unavailable for explicit Medium integrity assignment', 'DSH_MEDIUM_SANDBOX_KOFFI_UNAVAILABLE')
+    throw new AclUntouchedSandboxError('Koffi is unavailable for explicit Medium integrity assignment', 'DSH_ACL_UNTOUCHED_KOFFI_UNAVAILABLE')
   }
   const sidBytes = Buffer.from([
     1, 1, 0, 0, 0, 0, 0, 16, // revision, sub-authority count, SECURITY_MANDATORY_LABEL_AUTHORITY
@@ -427,7 +427,7 @@ function ensureSyntheticLabelAcl(hookState) {
   if (hookState.syntheticLabelAcl) return hookState.syntheticLabelAcl
   const koffi = hookState.koffi
   if (!koffi || typeof koffi.alloc !== 'function') {
-    throw new MediumSandboxCompatibilityError('Koffi is unavailable for the synthetic SACL compatibility layer', 'DSH_MEDIUM_SANDBOX_KOFFI_UNAVAILABLE')
+    throw new AclUntouchedSandboxError('Koffi is unavailable for the synthetic SACL compatibility layer', 'DSH_ACL_UNTOUCHED_KOFFI_UNAVAILABLE')
   }
   // Synthesize the exact ACL shape hasExactLabel compares: one OI|CI, no-write-up Low label.
   // This is only an in-process compatibility answer, never a label written to an object.
@@ -483,11 +483,11 @@ function queryTokenIntegrity(hookState, token) {
 }
 
 function wrapSetNamedSecurityInfoW(orig, hookState = state) {
-  if (typeof orig !== 'function' || orig.__dshWindowsMediumSandboxWrapped) return orig
+  if (typeof orig !== 'function' || orig.__dshAclUntouchedSandboxWrapped) return orig
   const wrapped = function setNamedSecurityInfoW(fileName, objectType, information, owner, group, dacl, sacl) {
     if (!hookState.active) return orig.apply(this, arguments)
     if (arguments.length !== 7) {
-      throw new MediumSandboxCompatibilityError(`SetNamedSecurityInfoW received ${arguments.length} arguments, expected 7`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+      throw new AclUntouchedSandboxError(`SetNamedSecurityInfoW received ${arguments.length} arguments, expected 7`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
     }
     hookState.counters.setNamedSecurityInfoWCalls += 1
     // DSH uses this call to apply capability allow ACEs, Everyone deny ACEs and Low labels, to
@@ -496,7 +496,7 @@ function wrapSetNamedSecurityInfoW(orig, hookState = state) {
     hookState.counters.aclWritesBlocked += 1
     return 0
   }
-  wrapped.__dshWindowsMediumSandboxWrapped = true
+  wrapped.__dshAclUntouchedSandboxWrapped = true
   return wrapped
 }
 
@@ -531,14 +531,14 @@ function queryTokenUserSid(hookState, token) {
 }
 
 function wrapCreateRestrictedToken(orig, hookState = state) {
-  if (typeof orig !== 'function' || orig.__dshWindowsMediumSandboxWrapped) return orig
+  if (typeof orig !== 'function' || orig.__dshAclUntouchedSandboxWrapped) return orig
   const wrapped = function createRestrictedToken(
     existingToken, flags, disableCount, disableSids, deletePrivilegeCount, privilegesToDelete,
     restrictCount, restrictingSids, newToken,
   ) {
     if (!hookState.active) return orig.apply(this, arguments)
     if (arguments.length !== 9) {
-      throw new MediumSandboxCompatibilityError(`CreateRestrictedToken received ${arguments.length} arguments, expected 9`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+      throw new AclUntouchedSandboxError(`CreateRestrictedToken received ${arguments.length} arguments, expected 9`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
     }
     hookState.counters.createRestrictedTokenCalls += 1
     // read-only has only [logon SID, Everyone]. Workspace-write has at least those two plus the
@@ -547,11 +547,11 @@ function wrapCreateRestrictedToken(orig, hookState = state) {
       return orig.apply(this, arguments)
     }
     if (!Buffer.isBuffer(restrictingSids) || restrictingSids.length < restrictCount * 16) {
-      throw new MediumSandboxCompatibilityError('CreateRestrictedToken restricting-SID buffer is shorter than its declared count', 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+      throw new AclUntouchedSandboxError('CreateRestrictedToken restricting-SID buffer is shorter than its declared count', 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
     }
     const sid = queryTokenUserSid(hookState, existingToken)
     if (!sid) {
-      throw new MediumSandboxCompatibilityError('cannot read the current user SID for the workspace-write token', 'DSH_MEDIUM_SANDBOX_TOKEN_USER_SID_FAILED')
+      throw new AclUntouchedSandboxError('cannot read the current user SID for the workspace-write token', 'DSH_ACL_UNTOUCHED_TOKEN_USER_SID_FAILED')
     }
     const entry = Buffer.alloc(16)
     entry.writeBigUInt64LE(hookState.koffi.address(sid), 0)
@@ -562,16 +562,16 @@ function wrapCreateRestrictedToken(orig, hookState = state) {
       restrictCount + 1, combined, newToken,
     )
   }
-  wrapped.__dshWindowsMediumSandboxWrapped = true
+  wrapped.__dshAclUntouchedSandboxWrapped = true
   return wrapped
 }
 
 function wrapSetTokenInformation(orig, hookState = state) {
-  if (typeof orig !== 'function' || orig.__dshWindowsMediumSandboxWrapped) return orig
+  if (typeof orig !== 'function' || orig.__dshAclUntouchedSandboxWrapped) return orig
   const wrapped = function setTokenInformation(token, informationClass, information, length) {
     if (!hookState.active) return orig.apply(this, arguments)
     if (arguments.length !== 4) {
-      throw new MediumSandboxCompatibilityError(`SetTokenInformation received ${arguments.length} arguments, expected 4`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+      throw new AclUntouchedSandboxError(`SetTokenInformation received ${arguments.length} arguments, expected 4`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
     }
     hookState.counters.setTokenInformationCalls += 1
     if (informationClass !== TOKEN_INTEGRITY_LEVEL) {
@@ -589,23 +589,23 @@ function wrapSetTokenInformation(orig, hookState = state) {
     }
     return result
   }
-  wrapped.__dshWindowsMediumSandboxWrapped = true
+  wrapped.__dshAclUntouchedSandboxWrapped = true
   return wrapped
 }
 
 function wrapGetNamedSecurityInfoW(orig, hookState = state) {
-  if (typeof orig !== 'function' || orig.__dshWindowsMediumSandboxWrapped) return orig
+  if (typeof orig !== 'function' || orig.__dshAclUntouchedSandboxWrapped) return orig
   const wrapped = function getNamedSecurityInfoW(objectName, objectType, information, owner, group, dacl, sacl, descriptor) {
     if (!hookState.active) return orig.apply(this, arguments)
     if (arguments.length !== 8) {
-      throw new MediumSandboxCompatibilityError(`GetNamedSecurityInfoW received ${arguments.length} arguments, expected 8`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+      throw new AclUntouchedSandboxError(`GetNamedSecurityInfoW received ${arguments.length} arguments, expected 8`, 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
     }
     hookState.counters.getNamedSecurityInfoWCalls += 1
     if ((information & LABEL_SECURITY_INFORMATION) === 0 || (information & DACL_SECURITY_INFORMATION) === 0 || objectType !== SE_FILE_OBJECT) {
       return orig.call(this, objectName, objectType, information, owner, group, dacl, sacl, descriptor)
     }
     if (sacl === null || sacl === undefined) {
-      throw new MediumSandboxCompatibilityError('label query did not provide a SACL output slot', 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+      throw new AclUntouchedSandboxError('label query did not provide a SACL output slot', 'DSH_ACL_UNTOUCHED_ABI_MISMATCH')
     }
     // Read the real DACL without asking Windows for a label, then answer the label half of this
     // specific DSH idempotency query with the exact synthetic ACL hasExactLabel expects.
@@ -615,15 +615,15 @@ function wrapGetNamedSecurityInfoW(orig, hookState = state) {
     try {
       hookState.koffi.encode(sacl, hookState.koffi.pointer('void'), fakeLabelAcl)
     } catch (error) {
-      throw new MediumSandboxCompatibilityError(
+      throw new AclUntouchedSandboxError(
         `cannot inject the synthetic SACL compatibility result: ${error instanceof Error ? error.message : String(error)}`,
-        'DSH_MEDIUM_SANDBOX_SACL_INJECTION_FAILED',
+        'DSH_ACL_UNTOUCHED_SACL_INJECTION_FAILED',
       )
     }
     hookState.counters.labelQueriesSynthesized += 1
     return result
   }
-  wrapped.__dshWindowsMediumSandboxWrapped = true
+  wrapped.__dshAclUntouchedSandboxWrapped = true
   return wrapped
 }
 
@@ -640,7 +640,7 @@ function wrapApiTable(api, hookState = state) {
   let changed = false
   for (const [property, name] of Object.entries(API_TARGETS)) {
     if (typeof api[property] !== 'function') continue
-    if (api[property].__dshWindowsMediumSandboxWrapped) continue
+    if (api[property].__dshAclUntouchedSandboxWrapped) continue
     const wrapped = wrapTargetFunction(name, api[property], hookState)
     if (wrapped !== api[property]) {
       api[property] = wrapped
@@ -652,14 +652,14 @@ function wrapApiTable(api, hookState = state) {
 
 function assertApiTablePatched(api) {
   if (!api || typeof api !== 'object') {
-    throw new MediumSandboxCompatibilityError('sandbox binding table is missing', 'DSH_MEDIUM_SANDBOX_TABLE_PATCH_INCOMPLETE')
+    throw new AclUntouchedSandboxError('sandbox binding table is missing', 'DSH_ACL_UNTOUCHED_TABLE_PATCH_INCOMPLETE')
   }
   for (const property of Object.keys(API_TARGETS)) {
     const fn = api[property]
-    if (typeof fn !== 'function' || !fn.__dshWindowsMediumSandboxWrapped) {
-      throw new MediumSandboxCompatibilityError(
+    if (typeof fn !== 'function' || !fn.__dshAclUntouchedSandboxWrapped) {
+      throw new AclUntouchedSandboxError(
         `sandbox binding table entry ${property} was not wrapped`,
-        'DSH_MEDIUM_SANDBOX_TABLE_PATCH_INCOMPLETE',
+        'DSH_ACL_UNTOUCHED_TABLE_PATCH_INCOMPLETE',
       )
     }
   }
@@ -678,11 +678,11 @@ function isKoffiRequest(request) {
 
 function patchKoffi(koffi) {
   const target = normalizeKoffi(koffi)
-  if (!target || typeof target.load !== 'function' || target.__dshWindowsMediumSandboxPatched) return false
+  if (!target || typeof target.load !== 'function' || target.__dshAclUntouchedSandboxPatched) return false
   const origLoad = target.load
   const patchedLoad = function load(library, ...rest) {
     const loaded = origLoad.call(target, library, ...rest)
-    if (!loaded || typeof loaded !== 'object' || typeof loaded.func !== 'function' || loaded.func.__dshWindowsMediumSandboxWrapped) {
+    if (!loaded || typeof loaded !== 'object' || typeof loaded.func !== 'function' || loaded.func.__dshAclUntouchedSandboxWrapped) {
       return loaded
     }
     const origFunc = loaded.func
@@ -699,7 +699,7 @@ function patchKoffi(koffi) {
       assertBindingSignature(name, allArgs[0], allArgs[2], allArgs[3])
       return wrapTargetFunction(name, origFunc.apply(this, allArgs), state)
     }
-    wrappedFunc.__dshWindowsMediumSandboxWrapped = true
+    wrappedFunc.__dshAclUntouchedSandboxWrapped = true
     try {
       Object.defineProperty(loaded, 'func', { value: wrappedFunc, writable: true, configurable: true, enumerable: true })
     } catch (error) {
@@ -707,7 +707,7 @@ function patchKoffi(koffi) {
     }
     return loaded
   }
-  patchedLoad.__dshWindowsMediumSandboxWrapped = true
+  patchedLoad.__dshAclUntouchedSandboxWrapped = true
   try {
     Object.defineProperty(target, 'load', { value: patchedLoad, writable: true, configurable: true, enumerable: true })
   } catch (error) {
@@ -718,7 +718,7 @@ function patchKoffi(koffi) {
       return false
     }
   }
-  target.__dshWindowsMediumSandboxPatched = true
+  target.__dshAclUntouchedSandboxPatched = true
   return true
 }
 
@@ -737,14 +737,14 @@ function patchKoffiExports(exported) {
 function installHooks() {
   if (state.hooksInstalled) return
   const Module = require('node:module')
-  if (!Module.__dshWindowsMediumSandboxHooked) {
+  if (!Module.__dshAclUntouchedSandboxHooked) {
     const origLoad = Module._load
-    Module._load = function dshWindowsMediumSandboxLoad(request, parent, isMain) {
+    Module._load = function dshAclUntouchedSandboxLoad(request, parent, isMain) {
       const loaded = origLoad.apply(this, arguments)
       if (isKoffiRequest(request)) patchKoffiExports(loaded)
       return loaded
     }
-    Module.__dshWindowsMediumSandboxHooked = true
+    Module.__dshAclUntouchedSandboxHooked = true
   }
   // koffi may already be cached before plugin activation (the host is a long-lived process).
   for (const key of Object.keys(require.cache)) {
@@ -771,9 +771,9 @@ function patchSandboxTableSync(packageDir) {
     }
   }
   if (!mod || !mod.AclWriteGrant) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `cannot load ${SANDBOX_PACKAGE} synchronously to patch its API table: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-      'DSH_MEDIUM_SANDBOX_TABLE_LOAD_FAILED',
+      'DSH_ACL_UNTOUCHED_TABLE_LOAD_FAILED',
     )
   }
 
@@ -783,10 +783,10 @@ function patchSandboxTableSync(packageDir) {
     wrapApiTable(grant.api)
     assertApiTablePatched(grant.api)
   } catch (error) {
-    if (error instanceof MediumSandboxCompatibilityError) throw error
-    throw new MediumSandboxCompatibilityError(
+    if (error instanceof AclUntouchedSandboxError) throw error
+    throw new AclUntouchedSandboxError(
       `cannot materialize or patch the sandbox API table: ${error instanceof Error ? error.message : String(error)}`,
-      'DSH_MEDIUM_SANDBOX_TABLE_PATCH_FAILED',
+      'DSH_ACL_UNTOUCHED_TABLE_PATCH_FAILED',
     )
   } finally {
     if (grant) {
@@ -812,15 +812,15 @@ async function patchSandboxTableESM(packageDir, hookState = state) {
   try {
     mod = await import(pathToFileURL(entry).href)
   } catch (error) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `cannot load the ESM sandbox module for API-table patching: ${error instanceof Error ? error.message : String(error)}`,
-      'DSH_MEDIUM_SANDBOX_ESM_LOAD_FAILED',
+      'DSH_ACL_UNTOUCHED_ESM_LOAD_FAILED',
     )
   }
   if (!mod || !mod.AclWriteGrant) {
-    throw new MediumSandboxCompatibilityError(
+    throw new AclUntouchedSandboxError(
       `ESM sandbox module ${entry} does not export AclWriteGrant`,
-      'DSH_MEDIUM_SANDBOX_ESM_LOAD_FAILED',
+      'DSH_ACL_UNTOUCHED_ESM_LOAD_FAILED',
     )
   }
   let grant
@@ -829,10 +829,10 @@ async function patchSandboxTableESM(packageDir, hookState = state) {
     wrapApiTable(grant.api, hookState)
     assertApiTablePatched(grant.api)
   } catch (error) {
-    if (error instanceof MediumSandboxCompatibilityError) throw error
-    throw new MediumSandboxCompatibilityError(
+    if (error instanceof AclUntouchedSandboxError) throw error
+    throw new AclUntouchedSandboxError(
       `cannot patch the ESM sandbox API table: ${error instanceof Error ? error.message : String(error)}`,
-      'DSH_MEDIUM_SANDBOX_ESM_TABLE_PATCH_FAILED',
+      'DSH_ACL_UNTOUCHED_ESM_TABLE_PATCH_FAILED',
     )
   } finally {
     if (grant) {
@@ -969,7 +969,7 @@ module.exports = {
   SANDBOX_PACKAGE,
   SUPPORTED_DSH,
   FINGERPRINT_FILES,
-  MediumSandboxCompatibilityError,
+  AclUntouchedSandboxError,
   activate,
   deactivate,
   getState,
