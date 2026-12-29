@@ -1,6 +1,6 @@
 {
   "name": "dsh-windows-medium-sandbox",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Runs DSH's Windows ACL sandbox without modifying any workspace permissions. Workspace-write reuses the caller's existing DACL in the token; read-only still denies workspace writes. Includes fail-closed compatibility checks and native diagnostics.",
   "license": "MIT",
   "type": "module",

@@ -64,13 +64,13 @@ function removeNodeOptions(arg) {
 /**
  * When DSH is not active under Windows there is no ACL sandbox to convert.
  */
-export function apply(ctx) {
+export async function apply(ctx) {
   if (process.platform !== 'win32') return
 
   let nodeOptionArg
   let installed = false
   try {
-    preload.activate({
+    const state = preload.activate({
       role: 'host',
       dshPackageDir: dshPackageDir(),
       // The host has DSH_INSTALL_DIR. Refuse activation when the running DSH version cannot be
@@ -78,11 +78,15 @@ export function apply(ctx) {
       allowInferredDshVersion: false,
     })
     installed = true
+    // DSH imports the sandbox backend as ESM. Patching only the require() instance misses the
+    // host-side API table when that ESM import happened earlier, so wrap both instances before
+    // reporting the plugin active.
+    await preload.patchSandboxTableESM(state.packageDir)
     const preloadPath = runnerPreloadPath()
     nodeOptionArg = ensureNodeOptions(preloadPath)
-    const state = preload.getState()
+    const activeState = preload.getState()
 
-    const message = `active — workspace permissions are never modified; sandbox tokens are explicitly Medium; workspace-write uses the caller's existing DACL; DLL/API table hooks ready for DSH ${state.info.dshVersion}`
+    const message = `active — workspace permissions are never modified; sandbox tokens are explicitly Medium; workspace-write uses the caller's existing DACL; DLL/API table hooks ready for DSH ${activeState.info.dshVersion}`
     if (typeof ctx.logger?.info === 'function') ctx.logger.info(message)
     else console.log(`[${name}] ${message}`)
 

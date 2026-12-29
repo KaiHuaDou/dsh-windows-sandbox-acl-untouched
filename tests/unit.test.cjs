@@ -77,6 +77,25 @@ test('binding signatures fail closed when a target shape changes', () => {
   }
 })
 
+test('API table wrapping uses camelCase sandbox properties and fails closed when incomplete', () => {
+  const state = makeHookState()
+  const api = {
+    setNamedSecurityInfoW: () => 5,
+    setTokenInformation: () => 5,
+    getNamedSecurityInfoW: () => 5,
+    createRestrictedToken: () => 5,
+  }
+  assert.equal(preload.wrapApiTable(api, state), true)
+  preload.assertApiTablePatched(api)
+  assert.equal(api.setNamedSecurityInfoW('C:\\workspace', 1, 0x14, null, null, null, null), 0)
+  assert.equal(state.counters.aclWritesBlocked, 1)
+  assert.equal(preload.wrapApiTable(api, state), false)
+  assert.throws(
+    () => preload.assertApiTablePatched({}),
+    error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_TABLE_PATCH_INCOMPLETE',
+  )
+})
+
 test('SetNamedSecurityInfoW blocks every permission write when active and passes through when inactive', () => {
   const state = makeHookState()
   const calls = []

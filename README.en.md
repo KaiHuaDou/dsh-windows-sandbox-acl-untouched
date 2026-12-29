@@ -7,6 +7,7 @@ This is an independent security policy, not an ACL cleaner and not an official D
 ## Behavior
 
 - **Zero permission writes**: every sandbox `SetNamedSecurityInfoW` call is intercepted and returned as success without reaching Win32. Host grants, runner temp grants, revocations, and label clears are all covered. The workspace DACL, SACL, owner, and group stay unchanged.
+- **Patches an already-loaded API table**: the Host activates asynchronously and wraps both the ESM sandbox module DSH actually uses and the local binding table, so host grants are intercepted even when the sandbox loaded before the plugin. Activation fails if any target binding was not wrapped.
 - **Medium token**: only `SetTokenInformation(TokenIntegrityLevel = 25)` is replaced with `S-1-16-8192`; other token information calls pass through. This complements the existing permissions of an unlabeled workspace and does not modify file permissions.
 - **workspace-write reuses the existing DACL**: when the restricted token is created, the current user SID is added to its restricting-SID list. Workspace writes rely on permissions the caller already has, not on a plugin-added capability ACE or deny ACE.
 - **read-only still denies workspace writes**: its restricting SIDs remain only the logon SID and Everyone; the current user SID is not added.

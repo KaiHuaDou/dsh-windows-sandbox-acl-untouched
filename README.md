@@ -7,6 +7,7 @@
 ## 行为
 
 - **权限零写入**：拦截沙箱的全部 `SetNamedSecurityInfoW` 调用并直接返回成功，调用不会到达 Win32。覆盖宿主授权、runner 临时授权、撤销和标签清理；工作区 DACL、SACL、owner、group 均保持原样。
+- **覆盖已加载的 API 表**：Host 激活时异步修补 DSH 实际使用的 ESM 沙箱模块和本地绑定表；即使沙箱先于插件加载，宿主授权也会被拦截。任一目标绑定未包装时拒绝激活。
 - **Token 设为 Medium**：只替换 `SetTokenInformation(TokenIntegrityLevel = 25)` 为 `S-1-16-8192`，其他令牌信息调用原样执行。这是为了配合未标注工作区的现有权限；Token 调整本身不修改文件权限。
 - **workspace-write 沿用现有 DACL**：在创建受限令牌时把当前用户 SID 加入 restricting SID 列表，工作区写入依赖调用者本来已有的权限，不再依赖插件写入的 Capability ACE 或拒绝 ACE。
 - **read-only 保持拒绝写工作区**：restricting SID 仍只有 logon SID 与 Everyone，不加入当前用户 SID。

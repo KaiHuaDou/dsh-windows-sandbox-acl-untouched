@@ -17,6 +17,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { createRequire } = require('node:module')
+const { pathToFileURL } = require('node:url')
 
 // A normal Node cannot read the packaged DSH app.asar. When launched from a DSH shell, re-exec in
 // the installed Electron runtime (as Node) with the same arguments.
@@ -269,7 +270,7 @@ function buildChecks(result) {
   add('compatibility', 'DSH 版本、沙箱包版本与上游源码指纹匹配', result.compatibility.ok, result.compatibility.detail)
   if (!result.full) return checks
 
-  add('host-acl-writes-blocked', '宿主侧 ACL 写入全部被拦截', result.host.checks.aclWritesBlocked && result.host.checks.allWritesBlocked, `SetNamedSecurityInfoW 调用 ${result.host.checks.setNamedCalls} 次，拦截 ${result.host.checks.aclWritesBlockedCount} 次，均未到达 Win32`)
+  add('host-acl-writes-blocked', '宿主侧 ACL 写入全部被拦截', result.host.esmTablePatched && result.host.checks.aclWritesBlocked && result.host.checks.allWritesBlocked, `ESM 表已修补=${result.host.esmTablePatched}；SetNamedSecurityInfoW 调用 ${result.host.checks.setNamedCalls} 次，拦截 ${result.host.checks.aclWritesBlockedCount} 次，均未到达 Win32`)
   const aclChecks = result.workspace.aclUnchanged
   add('workspace-acl-unchanged', '宿主授权与 runner 执行前后工作区安全描述符完全一致', aclChecks.hostGrant && aclChecks.workspaceWrite && aclChecks.readOnly, `宿主授权后=${aclChecks.hostGrant}；workspace-write 后=${aclChecks.workspaceWrite}；read-only 后=${aclChecks.readOnly}`)
   const seedChecks = result.workspace.seedAclUnchanged
@@ -331,7 +332,7 @@ function printHuman(result) {
   line(`结论：${result.ok ? '通过（工作区权限零修改；workspace-write 隔离强度下降）' : '失败'}`)
 }
 
-function main() {
+async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
     process.stdout.write(`${usage()}\n`)
@@ -385,7 +386,9 @@ function main() {
       }
 
       const req = createRequire(path.join(packageDir, 'package.json'))
-      const sandbox = req(preload.SANDBOX_PACKAGE)
+      // Load the backend through ESM before activation, matching DSH's real startup order. The
+      // host plugin must patch this instance, not only the require() instance it creates itself.
+      const sandbox = await import(pathToFileURL(path.join(packageDir, 'lib', 'index.js')).href)
       let runnerEntry
       try {
         runnerEntry = req.resolve(`${preload.SANDBOX_PACKAGE}/runner`)
@@ -402,6 +405,7 @@ function main() {
       // Host-side path: activate the exact host hooks, then call the real AclWriteGrant twice.
       preload.activate({ role: 'host', dshPackageDir: compatibilityInfo.dshPackageDir })
       activated = true
+      await preload.patchSandboxTableESM(packageDir)
       const writeSid = sandbox.workspaceWriteSid(workspace)
       const aclGrant = sandbox.AclWriteGrant.create(writeSid)
       let firstCounters
@@ -439,6 +443,7 @@ function main() {
 
       result.host = {
         activated: true,
+        esmTablePatched: preload.getState().esmTablePatched,
         counters: secondCounters,
         checks: {
           aclWritesBlocked: firstCounters.aclWritesBlocked >= 1,
@@ -513,9 +518,9 @@ function main() {
   return exitCode
 }
 
-try {
-  process.exitCode = main()
-} catch (error) {
+main().then((exitCode) => {
+  process.exitCode = exitCode
+}, (error) => {
   process.stderr.write(`dsh-windows-medium-sandbox diagnostic failed: ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
   process.exitCode = 1
-}
+})

@@ -17,6 +17,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { createRequire } = require('node:module')
+const { pathToFileURL } = require('node:url')
 
 const PLUGIN_ID = 'dsh-windows-medium-sandbox'
 const SANDBOX_PACKAGE = '@deepseek-ai/dsh-sandbox-windows-acl'
@@ -55,12 +56,15 @@ const MEDIUM_INTEGRITY_RID = 8192
 const TRACE_ENV = 'WINDOWS_MEDIUM_SANDBOX_TRACE'
 const PACKAGE_DIR_ENV = 'WINDOWS_MEDIUM_SANDBOX_PACKAGE_DIR'
 
-const TARGET_NAMES = new Set([
-  'SetNamedSecurityInfoW',
-  'SetTokenInformation',
-  'GetNamedSecurityInfoW',
-  'CreateRestrictedToken',
-])
+// Upstream exposes camelCase properties on the cached binding table; Koffi binds the native
+// functions by their Win32 names. Keep both spellings explicit so an existing table is wrapped.
+const API_TARGETS = Object.freeze({
+  setNamedSecurityInfoW: 'SetNamedSecurityInfoW',
+  setTokenInformation: 'SetTokenInformation',
+  getNamedSecurityInfoW: 'GetNamedSecurityInfoW',
+  createRestrictedToken: 'CreateRestrictedToken',
+})
+const TARGET_NAMES = new Set(Object.values(API_TARGETS))
 
 class MediumSandboxCompatibilityError extends Error {
   constructor(message, code = 'DSH_MEDIUM_SANDBOX_INCOMPATIBLE') {
@@ -94,6 +98,7 @@ const state = {
   hooksInstalled: false,
   hookErrors: [],
   tablePatched: false,
+  esmTablePatched: false,
   syntheticLabelAcl: null,
   mediumSid: null,
   mediumInfo: null,
@@ -633,16 +638,32 @@ function wrapTargetFunction(name, fn, hookState = state) {
 function wrapApiTable(api, hookState = state) {
   if (!api || typeof api !== 'object') return false
   let changed = false
-  for (const name of TARGET_NAMES) {
-    if (typeof api[name] !== 'function') continue
-    if (api[name].__dshWindowsMediumSandboxWrapped) continue
-    const wrapped = wrapTargetFunction(name, api[name], hookState)
-    if (wrapped !== api[name]) {
-      api[name] = wrapped
+  for (const [property, name] of Object.entries(API_TARGETS)) {
+    if (typeof api[property] !== 'function') continue
+    if (api[property].__dshWindowsMediumSandboxWrapped) continue
+    const wrapped = wrapTargetFunction(name, api[property], hookState)
+    if (wrapped !== api[property]) {
+      api[property] = wrapped
       changed = true
     }
   }
   return changed
+}
+
+function assertApiTablePatched(api) {
+  if (!api || typeof api !== 'object') {
+    throw new MediumSandboxCompatibilityError('sandbox binding table is missing', 'DSH_MEDIUM_SANDBOX_TABLE_PATCH_INCOMPLETE')
+  }
+  for (const property of Object.keys(API_TARGETS)) {
+    const fn = api[property]
+    if (typeof fn !== 'function' || !fn.__dshWindowsMediumSandboxWrapped) {
+      throw new MediumSandboxCompatibilityError(
+        `sandbox binding table entry ${property} was not wrapped`,
+        'DSH_MEDIUM_SANDBOX_TABLE_PATCH_INCOMPLETE',
+      )
+    }
+  }
+  return true
 }
 
 function isKoffiRequest(request) {
@@ -760,6 +781,7 @@ function patchSandboxTableSync(packageDir) {
   try {
     grant = mod.AclWriteGrant.create('S-1-4-1-1')
     wrapApiTable(grant.api)
+    assertApiTablePatched(grant.api)
   } catch (error) {
     if (error instanceof MediumSandboxCompatibilityError) throw error
     throw new MediumSandboxCompatibilityError(
@@ -774,6 +796,53 @@ function patchSandboxTableSync(packageDir) {
     }
   }
   state.tablePatched = true
+  return true
+}
+
+/**
+ * DSH imports @deepseek-ai/dsh-sandbox-windows-acl through ESM. If that import happened before
+ * this plugin activated, Node gives require() a separate module instance with a separate cached API
+ * table, so patching only the require() instance misses every host-side grant. Load (or reuse) the
+ * ESM instance with dynamic import and patch its table as well. The host's apply is async so the
+ * fiber does not become active before this second table is wrapped.
+ */
+async function patchSandboxTableESM(packageDir, hookState = state) {
+  const entry = path.join(packageDir, 'lib', 'index.js')
+  let mod
+  try {
+    mod = await import(pathToFileURL(entry).href)
+  } catch (error) {
+    throw new MediumSandboxCompatibilityError(
+      `cannot load the ESM sandbox module for API-table patching: ${error instanceof Error ? error.message : String(error)}`,
+      'DSH_MEDIUM_SANDBOX_ESM_LOAD_FAILED',
+    )
+  }
+  if (!mod || !mod.AclWriteGrant) {
+    throw new MediumSandboxCompatibilityError(
+      `ESM sandbox module ${entry} does not export AclWriteGrant`,
+      'DSH_MEDIUM_SANDBOX_ESM_LOAD_FAILED',
+    )
+  }
+  let grant
+  try {
+    grant = mod.AclWriteGrant.create('S-1-4-1-1')
+    wrapApiTable(grant.api, hookState)
+    assertApiTablePatched(grant.api)
+  } catch (error) {
+    if (error instanceof MediumSandboxCompatibilityError) throw error
+    throw new MediumSandboxCompatibilityError(
+      `cannot patch the ESM sandbox API table: ${error instanceof Error ? error.message : String(error)}`,
+      'DSH_MEDIUM_SANDBOX_ESM_TABLE_PATCH_FAILED',
+    )
+  } finally {
+    if (grant) {
+      try { grant.dispose() } catch (error) {
+        hookState.hookErrors.push(`temporary ESM grant dispose: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+  hookState.esmTablePatched = true
+  if (hookState === state) state.tablePatched = true
   return true
 }
 
@@ -823,6 +892,7 @@ function getState() {
     packageDir: state.packageDir,
     traceFile: state.traceFile,
     tablePatched: state.tablePatched,
+    esmTablePatched: state.esmTablePatched,
     counters: { ...state.counters },
     lastTokenIntegrity: state.lastTokenIntegrity,
     hookErrors: [...state.hookErrors],
@@ -852,6 +922,7 @@ function activate(options = {}) {
   state.lastTokenIntegrity = null
   state.hookErrors = []
   state.tablePatched = false
+  state.esmTablePatched = false
   state.syntheticLabelAcl = null
   state.mediumSid = null
   state.mediumInfo = null
@@ -913,7 +984,9 @@ module.exports = {
   installHooks,
   patchKoffi,
   patchSandboxTableSync,
+  patchSandboxTableESM,
   wrapApiTable,
+  assertApiTablePatched,
   wrapTargetFunction,
   wrapSetNamedSecurityInfoW,
   wrapSetTokenInformation,
