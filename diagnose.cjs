@@ -5,8 +5,8 @@
  *
  * Run with `--full` to exercise the reviewed DSH Windows sandbox code in an isolated temporary
  * workspace: real security descriptors, the host-side capability grant, the actual runner in
- * workspace-write and read-only modes, the token integrity observed after SetTokenInformation,
- * writes inside/outside the workspace, and the documented Medium-integrity MIC gap.
+ * workspace-write and read-only modes, whether the workspace DACL/SACL/owner/group change, the
+ * token integrity observed after SetTokenInformation, and the writes that are now possible.
  *
  * This file intentionally uses real Win32 reads outside the patched sandbox API table, so the
  * reported labels and DACL entries are not the compatibility layer's synthetic answers.
@@ -90,6 +90,21 @@ function parseAcl(koffi, aclPtr) {
   return aces
 }
 
+function parseSidPointer(koffi, sidPtr) {
+  if (!sidPtr || koffi.address(sidPtr) === 0n) return null
+  const revision = koffi.decode(sidPtr, 0, 'uint8')
+  const count = koffi.decode(sidPtr, 1, 'uint8')
+  let authority = 0n
+  for (let byte = 0; byte < 6; byte += 1) {
+    authority = (authority << 8n) | BigInt(koffi.decode(sidPtr, 2 + byte, 'uint8'))
+  }
+  const subs = []
+  for (let sub = 0; sub < count; sub += 1) {
+    subs.push((koffi.decode(sidPtr, 8 + sub * 4, 'uint32') >>> 0).toString())
+  }
+  return revision === 1 ? `S-${revision}-${authority.toString()}-${subs.join('-')}` : null
+}
+
 /** Bind an independent real GetNamedSecurityInfoW reader; the sandbox compatibility table is not used. */
 function createSecurityReader(packageDir) {
   const koffi = createRequire(path.join(packageDir, 'package.json'))('koffi')
@@ -110,16 +125,20 @@ function createSecurityReader(packageDir) {
     const descriptor = koffi.alloc(PVOID, 1)
     // Read the real DACL and mandatory label directly. This process is not the sandbox package,
     // so the koffi binding hook leaves this call alone even while the host half is active.
-    const result = getNamed(target, 1, 0x14, owner, group, dacl, sacl, descriptor)
-    if (result !== 0) return { error: result, dacl: [], labels: [] }
+    // OWNER | GROUP | DACL | LABEL: all permission-bearing parts of the descriptor.
+    const result = getNamed(target, 1, 0x17, owner, group, dacl, sacl, descriptor)
+    if (result !== 0) return { error: result, owner: null, group: null, dacl: [], sacl: [], labels: [] }
     try {
       const daclPtr = koffi.decode(dacl, 0, PVOID)
       const saclPtr = koffi.decode(sacl, 0, PVOID)
+      const saclEntries = parseAcl(koffi, saclPtr)
       return {
         error: null,
+        owner: parseSidPointer(koffi, koffi.decode(owner, 0, PVOID)),
+        group: parseSidPointer(koffi, koffi.decode(group, 0, PVOID)),
         dacl: parseAcl(koffi, daclPtr),
-        sacl: parseAcl(koffi, saclPtr),
-        labels: parseAcl(koffi, saclPtr).filter(ace => ace.type === 0x11 && ace.sid),
+        sacl: saclEntries,
+        labels: saclEntries.filter(ace => ace.type === 0x11 && ace.sid),
       }
     } finally {
       const descriptorPtr = koffi.decode(descriptor, 0, PVOID)
@@ -130,6 +149,16 @@ function createSecurityReader(packageDir) {
 
 function summarizeLabels(labels) {
   return labels.map(label => ({ sid: label.sid, flags: label.flags, mask: label.mask }))
+}
+
+function securityFingerprint(security) {
+  return JSON.stringify({
+    error: security.error,
+    owner: security.owner,
+    group: security.group,
+    dacl: security.dacl,
+    sacl: security.sacl,
+  })
 }
 
 const PROBE_SOURCE = [
@@ -240,23 +269,26 @@ function buildChecks(result) {
   add('compatibility', 'DSH 版本、沙箱包版本与上游源码指纹匹配', result.compatibility.ok, result.compatibility.detail)
   if (!result.full) return checks
 
-  add('host-label-write-filtered', '宿主侧授权请求不再写入完整性标签', result.host.checks.labelWritesStripped, `SetNamedSecurityInfoW 带标签请求 ${result.host.checks.labelWritesStrippedCount} 次，均已剥离标签`)
-  add('host-idempotent', '重复授权命中合成 SACL 幂等路径', result.host.checks.idempotent, `第二次授权未再次调用 SetNamedSecurityInfoW`)
-  add('dacl-capability', '保留工作区 Capability SID 的 Allow ACE', result.workspace.dacl.capabilityAllow, 'DACL 含目标 capability SID 的继承 Allow ACE')
-  add('dacl-everyone-deny', '保留 Everyone 的 FILE_DELETE_CHILD 拒绝 ACE', result.workspace.dacl.everyoneDeleteDeny, 'DACL 含 Everyone 的 CI Deny ACE（mask 0x40）')
-  add('real-sacl-no-low', '真实工作区 SACL 不含 Low 标签', result.workspace.noLowLabelAfterHost && result.workspace.noLowLabelAfterWorkspaceWrite, `宿主授权后标签=${JSON.stringify(result.workspace.labelsAfterHostGrant)}；workspace-write 后标签=${JSON.stringify(result.workspace.labelsAfterWorkspaceWrite)}`)
+  add('host-acl-writes-blocked', '宿主侧 ACL 写入全部被拦截', result.host.checks.aclWritesBlocked && result.host.checks.allWritesBlocked, `SetNamedSecurityInfoW 调用 ${result.host.checks.setNamedCalls} 次，拦截 ${result.host.checks.aclWritesBlockedCount} 次，均未到达 Win32`)
+  const aclChecks = result.workspace.aclUnchanged
+  add('workspace-acl-unchanged', '宿主授权与 runner 执行前后工作区安全描述符完全一致', aclChecks.hostGrant && aclChecks.workspaceWrite && aclChecks.readOnly, `宿主授权后=${aclChecks.hostGrant}；workspace-write 后=${aclChecks.workspaceWrite}；read-only 后=${aclChecks.readOnly}`)
+  const seedChecks = result.workspace.seedAclUnchanged
+  add('workspace-seed-acl-unchanged', '工作区内已有文件的 ACL 未被修改', seedChecks.hostGrant && seedChecks.workspaceWrite && seedChecks.readOnly, `宿主授权后=${seedChecks.hostGrant}；workspace-write 后=${seedChecks.workspaceWrite}；read-only 后=${seedChecks.readOnly}`)
+  add('real-sacl-no-low', '真实工作区 SACL 在全部步骤后仍无新增 Low 标签', result.workspace.noLowLabelAfterHost && result.workspace.noLowLabelAfterWorkspaceWrite && result.workspace.noLowLabelAfterReadOnly, `标签：宿主授权后=${JSON.stringify(result.workspace.labelsAfterHostGrant)}；workspace-write 后=${JSON.stringify(result.workspace.labelsAfterWorkspaceWrite)}；read-only 后=${JSON.stringify(result.workspace.labelsAfterReadOnly)}`)
 
   for (const mode of ['workspace-write', 'read-only']) {
     const run = result.runners[mode]
     add(`${mode}-runner`, `${mode} runner 正常退出`, run.status === 0 && run.payload !== null, run.error ? `${run.error.code || ''} ${run.error.message}` : `exit=${String(run.status)}，payload=${run.payload ? '已返回' : '缺失'}`)
     add(`${mode}-token-medium`, `${mode} 子进程令牌实际为 Medium`, run.tokenIntegrity?.label === 'Medium' && run.tokenIntegrity?.rid === 8192, `SetTokenInformation 后回读 TokenIntegrityLevel=${JSON.stringify(run.tokenIntegrity)}`)
-    add(`${mode}-hooks`, `${mode} Hook 生效且无内部错误`, Boolean(run.hookCounters) && run.hookErrors.length === 0 && run.hookCounters.tokenIntegrityMediumApplied === 1, `计数=${JSON.stringify(run.hookCounters)}，错误=${JSON.stringify(run.hookErrors)}`)
+    const userSidExpected = mode === 'workspace-write' ? 1 : 0
+    add(`${mode}-hooks`, `${mode} Hook 生效且无内部错误`, Boolean(run.hookCounters) && run.hookErrors.length === 0 && run.hookCounters.tokenIntegrityMediumApplied === 1 && run.hookCounters.createRestrictedTokenCalls === 1 && run.hookCounters.workspaceUserSidAdded === userSidExpected && run.hookCounters.aclWritesBlocked === run.hookCounters.setNamedSecurityInfoWCalls, `计数=${JSON.stringify(run.hookCounters)}，错误=${JSON.stringify(run.hookErrors)}`)
     if (mode === 'workspace-write') {
       add('workspace-write-inside', 'workspace-write 可写工作区', run.payload?.checks?.workspaceWrite?.ok === true, JSON.stringify(run.payload?.checks?.workspaceWrite ?? null))
+      add('workspace-write-user-writable-gap', 'workspace-write 可写用户可写的工作区外目录（已知代价）', run.payload?.checks?.outsideNormalWrite?.ok === true, JSON.stringify(run.payload?.checks?.outsideNormalWrite ?? null), true)
     } else {
       add('read-only-inside', 'read-only 拒绝写工作区', run.payload?.checks?.workspaceWrite?.ok === false, JSON.stringify(run.payload?.checks?.workspaceWrite ?? null))
+      add('read-only-outside-normal', 'read-only 拒绝写普通工作区外目录', run.payload?.checks?.outsideNormalWrite?.ok === false, JSON.stringify(run.payload?.checks?.outsideNormalWrite ?? null))
     }
-    add(`${mode}-outside-normal`, `${mode} 拒绝写普通工作区外目录`, run.payload?.checks?.outsideNormalWrite?.ok === false, JSON.stringify(run.payload?.checks?.outsideNormalWrite ?? null))
     add(`${mode}-world-writable-gap`, `${mode} 在 Everyone 可写目录上体现已失去的 MIC`, run.payload?.checks?.outsideWorldWrite?.ok === true, JSON.stringify(run.payload?.checks?.outsideWorldWrite ?? null), true)
   }
   return checks
@@ -276,27 +308,27 @@ function printHuman(result) {
   } else {
     line('')
     line('策略结论：')
-    line('  - 工作区的完整性标签不会被写入（SetNamedSecurityInfoW 始终收到移除 LABEL 位的请求）。')
-    line('  - 子进程受限令牌被显式设置为 Medium，而不是假定继承值正确。')
-    line('  - 工作区 Capability SID 与 Everyone 的 FILE_DELETE_CHILD 拒绝保留；WRITE_RESTRICTED 未改动。')
-    line('  - read-only 与 workspace-write 均失去 Low MIC 纵深防御；下面的 Everyone 可写目录检查会展示这一代价。')
+    line('  - 插件拦截全部 SetNamedSecurityInfoW 权限写入与撤销，工作区安全描述符保持原样。')
+    line('  - workspace-write 把当前用户 SID 加入 restricting SID，沿用工作区现有 DACL，不添加 Capability ACE 或拒绝 ACE。')
+    line('  - read-only 的 restricting SID 不含当前用户 SID，仍拒绝写工作区。')
+    line('  - 子进程受限令牌被显式设置为 Medium；工作区外仍能写入的对象会在下面标为已知代价。')
     line('')
     line('检查项：')
     for (const check of result.checks) {
-      const marker = check.ok ? '[PASS]' : (check.warning ? '[WARN]' : '[FAIL]')
+      const marker = check.warning ? '[WARN]' : (check.ok ? '[PASS]' : '[FAIL]')
       line(`${marker} ${check.title}`)
       if (!check.ok || check.warning) line(`       ${check.detail}`)
     }
     if (result.security?.knownGapObserved) {
       line('')
-      line('安全提示：受测的 Everyone 可写外部目录在 Medium 下可被写入；原始 DSH 依赖 Low 标签阻止该访问。')
-      line('只要外部对象的 DACL 明确授予 Everyone 写入权限，Medium 模式就不再提供同等隔离。')
+      line('安全提示：为了不修改工作区权限，workspace-write 依赖调用者现有 DACL；调用者能写的目录都可能被写入，')
+      line('包括工作区外。read-only 仍受 restricting SID 限制，但已失去 Low MIC，Everyone 可写的外部对象可被写入。')
     }
     if (result.cleanup?.kept) line(`\n临时目录保留：${result.cleanup.path}`)
     if (result.cleanup?.error) line(`\n临时目录清理失败：${result.cleanup.error}`)
   }
   line('')
-  line(`结论：${result.ok ? '通过（Medium 模式按设计工作，但不是 Low MIC 的等价安全替代）' : '失败'}`)
+  line(`结论：${result.ok ? '通过（工作区权限零修改；workspace-write 隔离强度下降）' : '失败'}`)
 }
 
 function main() {
@@ -314,9 +346,11 @@ function main() {
     checks: [],
     compatibility: { ok: true, info: compatibilityInfo, detail: `DSH ${compatibilityInfo.dshVersion} / ${compatibilityInfo.sandboxPackageVersion} / ${compatibilityInfo.sourceFingerprint}` },
     security: {
+      workspaceAclModified: false,
       micLayer: 'absent',
-      readOnlyWarning: 'read-only is a compatibility mode, not equivalent to stock DSH Low MIC isolation',
-      knownGap: 'Outside objects whose DACL grants Everyone write can be written by a Medium restricted token.',
+      workspaceWriteGap: 'workspace-write adds the caller user SID to the restricting list, so it can write any location the signed-in user can write, including outside the workspace.',
+      readOnlyWarning: 'read-only lost the Low MIC layer: objects whose DACL grants Everyone write can still be written.',
+      knownGap: 'workspace-write can write user-writable outside objects; both Medium modes can write Everyone-writable outside objects.',
       knownGapObserved: false,
     },
     cleanup: { kept: false, path: null, error: null },
@@ -333,6 +367,8 @@ function main() {
       const outsideNormal = path.join(base, 'outside-normal')
       const outsideWorld = path.join(base, 'outside-world')
       for (const dir of [workspace, runnerTemp, outsideNormal, outsideWorld]) fs.mkdirSync(dir, { recursive: true })
+      const seed = path.join(workspace, 'seed.txt')
+      fs.writeFileSync(seed, 'seed', 'utf8')
 
       const probeFile = path.join(base, 'probe.cjs')
       fs.writeFileSync(probeFile, PROBE_SOURCE, 'utf8')
@@ -358,8 +394,10 @@ function main() {
       }
       const readRealSecurity = createSecurityReader(packageDir)
 
-      // Read once before any grant so the report distinguishes an existing label from a new one.
+      // Read the real security descriptors before any grant. The workspace root and an existing
+      // child file are both checked, because an inheritable ACL write would propagate to children.
       const beforeHost = readRealSecurity(workspace)
+      const seedBefore = readRealSecurity(seed)
 
       // Host-side path: activate the exact host hooks, then call the real AclWriteGrant twice.
       preload.activate({ role: 'host', dshPackageDir: compatibilityInfo.dshPackageDir })
@@ -377,50 +415,68 @@ function main() {
         aclGrant.dispose()
       }
       const afterHost = readRealSecurity(workspace)
+      const seedAfterHost = readRealSecurity(seed)
 
       // Runner paths: spawn the real upstream runner in both modes with only NODE_OPTIONS carrying
       // the reviewed host copy of the preload. Runner env has DSH_* scrubbed like the real seam.
       const runners = {}
+      const afterRun = {}
       for (const mode of ['workspace-write', 'read-only']) {
         runners[mode] = runMode({ sandbox, runnerEntry, base, mode, preloadPath, probeFile })
+        afterRun[mode] = { workspace: readRealSecurity(workspace), seed: readRealSecurity(seed) }
       }
 
-      const afterWorkspaceWrite = readRealSecurity(workspace)
+      const afterWorkspaceWrite = afterRun['workspace-write'].workspace
+      const afterReadOnly = afterRun['read-only'].workspace
+      const seedAfterWorkspaceWrite = afterRun['workspace-write'].seed
+      const seedAfterReadOnly = afterRun['read-only'].seed
+      const sameSecurity = (left, right) => securityFingerprint(left) === securityFingerprint(right)
       const labelsBefore = summarizeLabels(beforeHost.labels)
       const labelsAfterHost = summarizeLabels(afterHost.labels)
       const labelsAfterWorkspaceWrite = summarizeLabels(afterWorkspaceWrite.labels)
-      const dacl = afterHost.dacl
-      const capabilityAllow = dacl.some(ace => ace.type === 0 && ace.sid === writeSid && (ace.flags & 3) === 3 && ace.mask === 0x110156)
-      const everyoneDeleteDeny = dacl.some(ace => ace.type === 1 && ace.sid === 'S-1-1-0' && (ace.flags & 2) === 2 && ace.mask === 0x40)
+      const labelsAfterReadOnly = summarizeLabels(afterReadOnly.labels)
       const noLow = (labels) => !labels.some(label => String(label.sid).startsWith('S-1-16-4096'))
 
       result.host = {
         activated: true,
         counters: secondCounters,
         checks: {
-          labelWritesStripped: firstCounters.labelWritesStripped >= 1,
-          labelWritesStrippedCount: firstCounters.labelWritesStripped,
-          idempotent: firstCounters.setNamedSecurityInfoWCalls === secondCounters.setNamedSecurityInfoWCalls,
+          aclWritesBlocked: firstCounters.aclWritesBlocked >= 1,
+          allWritesBlocked: firstCounters.aclWritesBlocked === firstCounters.setNamedSecurityInfoWCalls,
+          aclWritesBlockedCount: firstCounters.aclWritesBlocked,
+          setNamedCalls: firstCounters.setNamedSecurityInfoWCalls,
+          workspaceAclUnchanged: sameSecurity(beforeHost, afterHost),
         },
       }
       result.workspace = {
         path: workspace,
+        seedPath: seed,
+        before: beforeHost,
+        afterHostGrant: afterHost,
+        afterWorkspaceWrite,
+        afterReadOnly,
+        aclUnchanged: {
+          hostGrant: sameSecurity(beforeHost, afterHost),
+          workspaceWrite: sameSecurity(beforeHost, afterWorkspaceWrite),
+          readOnly: sameSecurity(beforeHost, afterReadOnly),
+        },
+        seedAclUnchanged: {
+          hostGrant: sameSecurity(seedBefore, seedAfterHost),
+          workspaceWrite: sameSecurity(seedBefore, seedAfterWorkspaceWrite),
+          readOnly: sameSecurity(seedBefore, seedAfterReadOnly),
+        },
         labelsBefore,
         labelsAfterHostGrant: labelsAfterHost,
         labelsAfterWorkspaceWrite,
+        labelsAfterReadOnly,
         noLowLabelAfterHost: noLow(labelsAfterHost),
         noLowLabelAfterWorkspaceWrite: noLow(labelsAfterWorkspaceWrite),
-        dacl: {
-          capabilityAllow,
-          everyoneDeleteDeny,
-          writeSid,
-          capabilityAce: dacl.find(ace => ace.type === 0 && ace.sid === writeSid) ?? null,
-          everyoneDenyAce: dacl.find(ace => ace.type === 1 && ace.sid === 'S-1-1-0') ?? null,
-        },
+        noLowLabelAfterReadOnly: noLow(labelsAfterReadOnly),
       }
       result.runners = runners
       result.full = true
-      result.security.knownGapObserved = runners['workspace-write'].payload?.checks?.outsideWorldWrite?.ok === true
+      result.security.knownGapObserved = runners['workspace-write'].payload?.checks?.outsideNormalWrite?.ok === true
+        && runners['workspace-write'].payload?.checks?.outsideWorldWrite?.ok === true
         && runners['read-only'].payload?.checks?.outsideWorldWrite?.ok === true
       result.checks = buildChecks(result)
       result.ok = result.checks.every(check => check.ok)

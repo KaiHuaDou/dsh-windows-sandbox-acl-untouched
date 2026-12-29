@@ -45,7 +45,7 @@ test('one changed upstream source byte refuses compatibility', { skip: skipReaso
   }
 })
 
-test('full diagnostic proves the Medium policy, preserved DACL, and lost MIC layer', { skip: skipReason }, () => {
+test('full diagnostic proves untouched workspace permissions and usable writes', { skip: skipReason }, () => {
   const diagnostic = path.join(__dirname, '..', 'diagnose.cjs')
   const child = spawnSync(process.execPath, [diagnostic, '--full', '--json'], {
     encoding: 'utf8',
@@ -58,20 +58,19 @@ test('full diagnostic proves the Medium policy, preserved DACL, and lost MIC lay
   const result = JSON.parse(child.stdout)
   assert.equal(result.ok, true)
   assert.equal(result.full, true)
-  assert.ok(result.checks.length >= 15)
+  assert.ok(result.checks.length >= 17)
   assert.deepEqual(result.checks.filter(check => !check.ok), [])
   assert.equal(result.compatibility.info.dshVersion, '0.4.0-rc.1')
-  assert.equal(result.host.counters.labelWritesStripped, 1)
-  assert.equal(result.host.counters.setNamedSecurityInfoWCalls, 1)
+  assert.equal(result.host.counters.aclWritesBlocked, 2)
+  assert.equal(result.host.counters.setNamedSecurityInfoWCalls, 2)
+  assert.deepEqual(result.workspace.aclUnchanged, { hostGrant: true, workspaceWrite: true, readOnly: true })
+  assert.deepEqual(result.workspace.seedAclUnchanged, { hostGrant: true, workspaceWrite: true, readOnly: true })
   assert.equal(result.workspace.noLowLabelAfterHost, true)
   assert.equal(result.workspace.noLowLabelAfterWorkspaceWrite, true)
+  assert.equal(result.workspace.noLowLabelAfterReadOnly, true)
   assert.deepEqual(result.workspace.labelsAfterHostGrant, [])
   assert.deepEqual(result.workspace.labelsAfterWorkspaceWrite, [])
-  assert.equal(result.workspace.dacl.capabilityAllow, true)
-  assert.equal(result.workspace.dacl.everyoneDeleteDeny, true)
-  assert.equal(result.workspace.dacl.capabilityAce.flags, 3)
-  assert.equal(result.workspace.dacl.everyoneDenyAce.mask, 0x40)
-  assert.equal(result.workspace.dacl.everyoneDenyAce.sid, 'S-1-1-0')
+  assert.deepEqual(result.workspace.labelsAfterReadOnly, [])
 
   for (const mode of ['workspace-write', 'read-only']) {
     const run = result.runners[mode]
@@ -82,13 +81,16 @@ test('full diagnostic proves the Medium policy, preserved DACL, and lost MIC lay
     assert.equal(run.hookCounters.tokenIntegrityRequests, 1)
     assert.equal(run.hookCounters.tokenIntegrityMediumApplied, 1)
     assert.equal(run.hookErrors.length, 0)
-    assert.equal(run.payload.checks.outsideNormalWrite.ok, false)
     assert.equal(run.payload.checks.outsideWorldWrite.ok, true)
   }
+  assert.equal(result.runners['workspace-write'].payload.checks.outsideNormalWrite.ok, true)
+  assert.equal(result.runners['read-only'].payload.checks.outsideNormalWrite.ok, false)
   assert.equal(result.runners['workspace-write'].payload.checks.workspaceWrite.ok, true)
   assert.equal(result.runners['read-only'].payload.checks.workspaceWrite.ok, false)
-  assert.equal(result.runners['workspace-write'].hookCounters.labelWritesStripped, 2)
-  assert.equal(result.runners['read-only'].hookCounters.labelWritesStripped, 0)
+  assert.equal(result.runners['workspace-write'].hookCounters.aclWritesBlocked, 3)
+  assert.equal(result.runners['workspace-write'].hookCounters.workspaceUserSidAdded, 1)
+  assert.equal(result.runners['read-only'].hookCounters.aclWritesBlocked, 0)
+  assert.equal(result.runners['read-only'].hookCounters.workspaceUserSidAdded, 0)
   assert.equal(result.security.knownGapObserved, true)
   assert.equal(result.cleanup.kept, false)
   assert.equal(result.cleanup.error, null)
@@ -115,7 +117,8 @@ test('host entry activates, injects NODE_OPTIONS, and rolls back cleanly', { ski
     assert.equal(preload.getState().tablePatched, true)
     assert.match(process.env.NODE_OPTIONS ?? '', /--require=.*dsh-windows-medium-sandbox.*preload-.*\.cjs/u)
     assert.ok(messages.some(message => message.includes('active')))
-    assert.ok(messages.some(message => message.includes('read-only') && message.includes('Low mandatory-integrity')))
+    assert.ok(messages.some(message => message.includes('workspace permissions are never modified')))
+    assert.ok(messages.some(message => message.includes('workspace-write can write anything')))
   } finally {
     for (const cleanup of cleanups) {
       if (typeof cleanup === 'function') cleanup()
@@ -124,5 +127,5 @@ test('host entry activates, injects NODE_OPTIONS, and rolls back cleanly', { ski
     else process.env.NODE_OPTIONS = beforeNodeOptions
   }
   assert.equal(preload.getState().active, false)
-  assert.doesNotMatch(process.env.NODE_OPTIONS ?? '', /preload-[0-9a-f]+\.cjs/u)
+  assert.equal(process.env.NODE_OPTIONS, beforeNodeOptions)
 })

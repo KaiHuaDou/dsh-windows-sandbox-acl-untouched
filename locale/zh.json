@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Windows Medium 沙箱",
-    "description": "让 DSH 的 Windows ACL 沙箱不再写入 Low 完整性标签，并显式将受限令牌设置为 Medium。保留 WRITE_RESTRICTED、工作区 Capability SID 与 Everyone 的 FILE_DELETE_CHILD 拒绝，附带版本/FFI 校验和原生诊断。read-only 失去 Low MIC 纵深防御，不等同于原始隔离强度。"
+    "description": "让 DSH 的 Windows ACL 沙箱绝不修改工作区的任何权限：不写标签、不加 Capability/拒绝 ACE、不撤销权限。workspace-write 在受限令牌中沿用调用者现有 DACL，因此可写登录用户可写的任何位置；read-only 仍拒绝写工作区但失去 Low MIC。附带版本/FFI 校验和原生诊断。"
   }
 }

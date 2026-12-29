@@ -60,6 +60,7 @@ test('binding signatures fail closed when a target shape changes', () => {
   assert.equal(preload.assertBindingSignature('SetNamedSecurityInfoW', '__stdcall', 'uint32', ['str16', 'int', 'uint32', p, p, p, p]), true)
   assert.equal(preload.assertBindingSignature('SetTokenInformation', '__stdcall', 'int', [p, 'int', p, 'uint32']), true)
   assert.equal(preload.assertBindingSignature('GetNamedSecurityInfoW', '__stdcall', 'uint32', ['str16', 'int', 'uint32', p, p, p, p, p]), true)
+  assert.equal(preload.assertBindingSignature('CreateRestrictedToken', '__stdcall', 'int', [p, 'uint32', 'uint32', p, 'uint32', p, 'uint32', p, p]), true)
 
   for (const args of [
     ['SetNamedSecurityInfoW', '__stdcall', 'int', ['str16', 'int', 'uint32', p, p, p, p]],
@@ -67,6 +68,7 @@ test('binding signatures fail closed when a target shape changes', () => {
     ['SetTokenInformation', '__cdecl', 'int', [p, 'int', p, 'uint32']],
     ['SetTokenInformation', '__stdcall', 'int', [p, 'int32', p, 'uint32']],
     ['GetNamedSecurityInfoW', '__stdcall', 'uint64', ['str16', 'int', 'uint32', p, p, p, p, p]],
+    ['CreateRestrictedToken', '__stdcall', 'int', [p, 'uint32', 'uint32', p, 'uint32', p, 'uint32', p]],
   ]) {
     assert.throws(
       () => preload.assertBindingSignature(...args),
@@ -75,29 +77,7 @@ test('binding signatures fail closed when a target shape changes', () => {
   }
 })
 
-test('SetNamedSecurityInfoW always strips LABEL and keeps the DACL in one call', () => {
-  const state = makeHookState()
-  const calls = []
-  const dacl = { kind: 'dacl' }
-  const fakeLabelAcl = { kind: 'label-acl' }
-  const orig = (...args) => {
-    calls.push(args)
-    return 0
-  }
-  const wrapped = preload.wrapSetNamedSecurityInfoW(orig, state)
-  assert.equal(wrapped('C:\\workspace', 1, 0x14, null, null, dacl, fakeLabelAcl), 0)
-  assert.equal(calls.length, 1)
-  assert.deepEqual(calls[0], ['C:\\workspace', 1, 0x04, null, null, dacl, null])
-  assert.notEqual(calls[0][2] & 0x10, 0x10)
-  assert.equal(calls[0][2] & 0x04, 0x04)
-  assert.equal(calls[0][5], dacl)
-  assert.equal(calls[0][6], null)
-  assert.equal(state.counters.setNamedSecurityInfoWCalls, 1)
-  assert.equal(state.counters.labelWritesStripped, 1)
-  assert.equal(state.counters.daclOnlyWritesPassed, 0)
-})
-
-test('SetNamedSecurityInfoW does not retry a failed DACL apply and forwards DACL-only calls', () => {
+test('SetNamedSecurityInfoW blocks every permission write when active and passes through when inactive', () => {
   const state = makeHookState()
   const calls = []
   const orig = (...args) => {
@@ -105,38 +85,18 @@ test('SetNamedSecurityInfoW does not retry a failed DACL apply and forwards DACL
     return 5
   }
   const wrapped = preload.wrapSetNamedSecurityInfoW(orig, state)
+  assert.equal(preload.wrapSetNamedSecurityInfoW(wrapped, state), wrapped)
+  for (const flags of [0x14, 0x04, 0x10, 0x1c]) {
+    assert.equal(wrapped('C:\\workspace', 1, flags, null, null, null, null), 0)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(state.counters.setNamedSecurityInfoWCalls, 4)
+  assert.equal(state.counters.aclWritesBlocked, 4)
+
+  state.active = false
   assert.equal(wrapped('C:\\workspace', 1, 0x14, null, null, null, null), 5)
   assert.equal(calls.length, 1)
-  assert.equal(calls[0][2], 0x04)
-  assert.equal(wrapped('C:\\workspace', 1, 0x04, null, null, null, null), 5)
-  assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1], ['C:\\workspace', 1, 0x04, null, null, null, null])
-  assert.equal(state.counters.labelWritesStripped, 1)
-  assert.equal(state.counters.daclOnlyWritesPassed, 1)
-})
-
-test('SetNamedSecurityInfoW rejects unexpected SACL or non-DACL label requests', () => {
-  const state = makeHookState()
-  const wrapped = preload.wrapSetNamedSecurityInfoW(() => 0, state)
-  for (const flags of [0x18, 0x10, 0x1c]) {
-    assert.throws(
-      () => wrapped('C:\\workspace', 1, flags, null, null, null, null),
-      error => error instanceof MediumSandboxCompatibilityError && error.code === 'DSH_MEDIUM_SANDBOX_UNEXPECTED_SECURITY_FLAGS',
-    )
-  }
-  assert.equal(state.counters.setNamedSecurityInfoWCalls, 3)
-})
-
-test('SetNamedSecurityInfoW is pass-through when inactive and is not double-wrapped', () => {
-  const state = makeHookState({ active: false })
-  const calls = []
-  const orig = (...args) => { calls.push(args); return 0 }
-  const wrapped = preload.wrapSetNamedSecurityInfoW(orig, state)
-  assert.equal(preload.wrapSetNamedSecurityInfoW(wrapped, state), wrapped)
-  const label = { kind: 'label-acl' }
-  assert.equal(wrapped('C:\\workspace', 1, 0x14, null, null, null, label), 0)
   assert.equal(calls[0][2], 0x14)
-  assert.equal(calls[0][6], label)
 })
 
 test('SetTokenInformation replaces only TokenIntegrityLevel with an explicit Medium SID', () => {

@@ -82,13 +82,13 @@ export function apply(ctx) {
     nodeOptionArg = ensureNodeOptions(preloadPath)
     const state = preload.getState()
 
-    const message = `active — workspace integrity labels are never written; sandbox tokens are explicitly Medium; DLL/API table hooks ready for DSH ${state.info.dshVersion}`
+    const message = `active — workspace permissions are never modified; sandbox tokens are explicitly Medium; workspace-write uses the caller's existing DACL; DLL/API table hooks ready for DSH ${state.info.dshVersion}`
     if (typeof ctx.logger?.info === 'function') ctx.logger.info(message)
     else console.log(`[${name}] ${message}`)
 
-    const warning = 'read-only and workspace-write no longer have the Low mandatory-integrity layer; '
-      + 'writes outside the workspace to objects whose DACL grants Everyone write are no longer stopped by MIC. '
-      + 'This is a Medium-integrity compatibility mode, not equivalent isolation to stock DSH.'
+    const warning = 'workspace permissions are left untouched. workspace-write can write anything the signed-in user '
+      + 'can write, including outside the workspace; read-only lost the Low mandatory-integrity layer, so objects '
+      + 'whose DACL grants Everyone write are also writable. This is a compatibility mode, not equivalent isolation to stock DSH.'
     if (typeof ctx.logger?.warn === 'function') ctx.logger.warn(warning)
     else console.warn(`[${name}] ${warning}`)
 

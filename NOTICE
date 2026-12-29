@@ -2,6 +2,8 @@ This implementation was informed by the engineering approach of
 dsh-acl-sandbox-patch (https://github.com/masknull/dsh-acl-sandbox-patch),
 Copyright (c) 2026 dsh-acl-sandbox-patch contributors, licensed under MIT.
 
-This is a separate plugin with a different policy: it always removes mandatory
-integrity label writes and explicitly keeps sandbox tokens at Medium integrity.
-It does not read or write the degraded-state files used by that project.
+This is a separate plugin with a different policy: it blocks all workspace
+permission writes and revocations from the DSH Windows sandbox, reuses the
+caller's existing DACL for workspace-write through the token instead, and
+explicitly keeps sandbox tokens at Medium integrity. It does not read or write
+the degraded-state files used by that project.

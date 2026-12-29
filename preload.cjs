@@ -8,8 +8,9 @@
  * It may also be loaded into an ordinary Node payload through that inherited NODE_OPTIONS; in
  * that case no hook is activated and the payload is left alone.
  *
- * Policy: never write a mandatory integrity label through the DSH sandbox, and explicitly make
- * the restricted sandbox token Medium rather than assuming its parent's integrity level.
+ * Policy: never modify the permissions of workspace folders (or any other filesystem object)
+ * through the DSH sandbox, and keep the restricted sandbox token Medium. Workspace writes use the
+ * caller's existing DACL; the plugin does not add capability SIDs, deny ACEs, or integrity labels.
  */
 
 const fs = require('node:fs')
@@ -46,13 +47,20 @@ const SACL_SECURITY_INFORMATION = 0x08
 const DACL_SECURITY_INFORMATION = 0x04
 const SE_FILE_OBJECT = 1
 const TOKEN_INTEGRITY_LEVEL = 25
+const TOKEN_USER = 1
 const SE_GROUP_INTEGRITY = 0x20
+const WRITE_RESTRICTED = 0x8
 const LOW_INTEGRITY_RID = 4096
 const MEDIUM_INTEGRITY_RID = 8192
 const TRACE_ENV = 'WINDOWS_MEDIUM_SANDBOX_TRACE'
 const PACKAGE_DIR_ENV = 'WINDOWS_MEDIUM_SANDBOX_PACKAGE_DIR'
 
-const TARGET_NAMES = new Set(['SetNamedSecurityInfoW', 'SetTokenInformation', 'GetNamedSecurityInfoW'])
+const TARGET_NAMES = new Set([
+  'SetNamedSecurityInfoW',
+  'SetTokenInformation',
+  'GetNamedSecurityInfoW',
+  'CreateRestrictedToken',
+])
 
 class MediumSandboxCompatibilityError extends Error {
   constructor(message, code = 'DSH_MEDIUM_SANDBOX_INCOMPATIBLE') {
@@ -65,8 +73,9 @@ class MediumSandboxCompatibilityError extends Error {
 function makeCounters() {
   return {
     setNamedSecurityInfoWCalls: 0,
-    labelWritesStripped: 0,
-    daclOnlyWritesPassed: 0,
+    aclWritesBlocked: 0,
+    createRestrictedTokenCalls: 0,
+    workspaceUserSidAdded: 0,
     setTokenInformationCalls: 0,
     tokenIntegrityRequests: 0,
     tokenIntegrityMediumApplied: 0,
@@ -88,6 +97,7 @@ const state = {
   syntheticLabelAcl: null,
   mediumSid: null,
   mediumInfo: null,
+  tokenUserBuffer: null,
   traceFile: typeof process.env[TRACE_ENV] === 'string' && process.env[TRACE_ENV] ? process.env[TRACE_ENV] : null,
   traceExitRegistered: false,
   counters: makeCounters(),
@@ -353,6 +363,7 @@ function assertBindingSignature(name, convention, result, args) {
     SetNamedSecurityInfoW: { result: 'uint32', count: 7, text: { 0: 'str16', 1: 'int', 2: 'uint32' } },
     SetTokenInformation: { result: 'int', count: 4, text: { 1: 'int', 3: 'uint32' } },
     GetNamedSecurityInfoW: { result: 'uint32', count: 8, text: { 0: 'str16', 1: 'int', 2: 'uint32' } },
+    CreateRestrictedToken: { result: 'int', count: 9, text: { 1: 'uint32', 2: 'uint32', 4: 'uint32', 6: 'uint32' } },
   }
   const expected = expectations[name]
   if (!expected) throw new MediumSandboxCompatibilityError(`unsupported target binding ${name}`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
@@ -474,22 +485,77 @@ function wrapSetNamedSecurityInfoW(orig, hookState = state) {
       throw new MediumSandboxCompatibilityError(`SetNamedSecurityInfoW received ${arguments.length} arguments, expected 7`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
     }
     hookState.counters.setNamedSecurityInfoWCalls += 1
-    if ((information & LABEL_SECURITY_INFORMATION) === 0) {
-      hookState.counters.daclOnlyWritesPassed += 1
-      return orig.call(this, fileName, objectType, information, owner, group, dacl, sacl)
+    // DSH uses this call to apply capability allow ACEs, Everyone deny ACEs and Low labels, to
+    // revoke them, and to clear labels. None of those writes may touch the filesystem. Report
+    // success so the upstream lifecycle completes while the real security descriptor stays intact.
+    hookState.counters.aclWritesBlocked += 1
+    return 0
+  }
+  wrapped.__dshWindowsMediumSandboxWrapped = true
+  return wrapped
+}
+
+/**
+ * Read the current user's SID from the token that is about to be restricted. The SID is used only
+ * in the restricting-SID list: workspace-write can then pass the second access check against the
+ * workspace's existing DACL without the plugin granting or denying anything.
+ */
+function queryTokenUserSid(hookState, token) {
+  const koffi = hookState.koffi
+  if (!koffi) return null
+  if (!hookState.getTokenInformation) {
+    const PVOID = koffi.pointer('void')
+    const PUINT32 = koffi.pointer('uint32')
+    const advapi32 = koffi.load('advapi32.dll')
+    hookState.getTokenInformation = advapi32.func('__stdcall', 'GetTokenInformation', 'int', [
+      PVOID, 'int', PVOID, 'uint32', PUINT32,
+    ])
+    hookState.tokenVoidPtr = PVOID
+  }
+  const needed = koffi.alloc('uint32', 1)
+  hookState.getTokenInformation(token, TOKEN_USER, null, 0, needed)
+  const length = koffi.decode(needed, 'uint32')
+  if (!length || length > 4096) return null
+  const buffer = Buffer.alloc(length)
+  if (hookState.getTokenInformation(token, TOKEN_USER, buffer, length, needed) === 0) return null
+  const sid = koffi.decode(buffer, 0, hookState.tokenVoidPtr)
+  if (!sid || koffi.address(sid) === 0n) return null
+  // The SID pointer refers into buffer; keep it alive until CreateRestrictedToken has copied it.
+  hookState.tokenUserBuffer = buffer
+  return sid
+}
+
+function wrapCreateRestrictedToken(orig, hookState = state) {
+  if (typeof orig !== 'function' || orig.__dshWindowsMediumSandboxWrapped) return orig
+  const wrapped = function createRestrictedToken(
+    existingToken, flags, disableCount, disableSids, deletePrivilegeCount, privilegesToDelete,
+    restrictCount, restrictingSids, newToken,
+  ) {
+    if (!hookState.active) return orig.apply(this, arguments)
+    if (arguments.length !== 9) {
+      throw new MediumSandboxCompatibilityError(`CreateRestrictedToken received ${arguments.length} arguments, expected 9`, 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
     }
-    if ((information & DACL_SECURITY_INFORMATION) === 0 || (information & SACL_SECURITY_INFORMATION) !== 0) {
-      throw new MediumSandboxCompatibilityError(
-        `unsupported SetNamedSecurityInfoW flags 0x${Number(information).toString(16)}; expected DACL|LABEL`,
-        'DSH_MEDIUM_SANDBOX_UNEXPECTED_SECURITY_FLAGS',
-      )
+    hookState.counters.createRestrictedTokenCalls += 1
+    // read-only has only [logon SID, Everyone]. Workspace-write has at least those two plus the
+    // (now unused) capability SID; adding the caller's own SID lets it use the existing DACL.
+    if ((flags & WRITE_RESTRICTED) === 0 || restrictCount < 3) {
+      return orig.apply(this, arguments)
     }
-    // Remove LABEL_SECURITY_INFORMATION and pass SACL=NULL. Keep the DACL and its other flags.
-    // No full apply is attempted first: the Medium policy is unconditional, including when the
-    // process happens to hold WRITE_OWNER.
-    hookState.counters.labelWritesStripped += 1
-    const filtered = information & ~LABEL_SECURITY_INFORMATION
-    return orig.call(this, fileName, objectType, filtered, owner, group, dacl, null)
+    if (!Buffer.isBuffer(restrictingSids) || restrictingSids.length < restrictCount * 16) {
+      throw new MediumSandboxCompatibilityError('CreateRestrictedToken restricting-SID buffer is shorter than its declared count', 'DSH_MEDIUM_SANDBOX_ABI_MISMATCH')
+    }
+    const sid = queryTokenUserSid(hookState, existingToken)
+    if (!sid) {
+      throw new MediumSandboxCompatibilityError('cannot read the current user SID for the workspace-write token', 'DSH_MEDIUM_SANDBOX_TOKEN_USER_SID_FAILED')
+    }
+    const entry = Buffer.alloc(16)
+    entry.writeBigUInt64LE(hookState.koffi.address(sid), 0)
+    const combined = Buffer.concat([restrictingSids.subarray(0, restrictCount * 16), entry])
+    hookState.counters.workspaceUserSidAdded += 1
+    return orig.call(
+      this, existingToken, flags, disableCount, disableSids, deletePrivilegeCount, privilegesToDelete,
+      restrictCount + 1, combined, newToken,
+    )
   }
   wrapped.__dshWindowsMediumSandboxWrapped = true
   return wrapped
@@ -560,6 +626,7 @@ function wrapTargetFunction(name, fn, hookState = state) {
   if (name === 'SetNamedSecurityInfoW') return wrapSetNamedSecurityInfoW(fn, hookState)
   if (name === 'SetTokenInformation') return wrapSetTokenInformation(fn, hookState)
   if (name === 'GetNamedSecurityInfoW') return wrapGetNamedSecurityInfoW(fn, hookState)
+  if (name === 'CreateRestrictedToken') return wrapCreateRestrictedToken(fn, hookState)
   return fn
 }
 
@@ -666,7 +733,7 @@ function installHooks() {
 }
 
 /**
- * Materialize the sandbox's process-wide API table, wrap its three target entries, and dispose the
+ * Materialize the sandbox's process-wide API table, wrap its target entries, and dispose the
  * temporary SID allocations. No ACL is granted by this probe: AclWriteGrant.create only parses a SID.
  */
 function patchSandboxTableSync(packageDir) {
@@ -788,6 +855,9 @@ function activate(options = {}) {
   state.syntheticLabelAcl = null
   state.mediumSid = null
   state.mediumInfo = null
+  state.tokenUserBuffer = null
+  state.getTokenInformation = null
+  state.tokenVoidPtr = null
   if (typeof process.env[TRACE_ENV] === 'string' && process.env[TRACE_ENV]) state.traceFile = process.env[TRACE_ENV]
   registerTraceExit()
 
@@ -848,6 +918,8 @@ module.exports = {
   wrapSetNamedSecurityInfoW,
   wrapSetTokenInformation,
   wrapGetNamedSecurityInfoW,
+  queryTokenUserSid,
+  wrapCreateRestrictedToken,
   queryTokenIntegrity,
   ensureMediumLabelInfo,
   ensureSyntheticLabelAcl,
@@ -857,7 +929,9 @@ module.exports = {
     DACL_SECURITY_INFORMATION,
     SE_FILE_OBJECT,
     TOKEN_INTEGRITY_LEVEL,
+    TOKEN_USER,
     SE_GROUP_INTEGRITY,
+    WRITE_RESTRICTED,
     LOW_INTEGRITY_RID,
     MEDIUM_INTEGRITY_RID,
     TRACE_ENV,

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Windows Medium sandbox",
-    "description": "Runs DSH's Windows ACL sandbox without writing Low integrity labels and explicitly sets the restricted token to Medium. Keeps WRITE_RESTRICTED, workspace capability SIDs, and the Everyone delete-child deny. Read-only loses the Low MIC layer and is not equivalent isolation. Includes version/FFI checks and native diagnostics."
+    "description": "Makes DSH's Windows ACL sandbox never modify any workspace permission: no labels, capability allow ACEs, deny ACEs, or revocations. workspace-write reuses the caller's existing DACL in the restricted token, so it can write any location the signed-in user can write; read-only still denies workspace writes but loses the Low MIC layer. Includes version/FFI checks and native diagnostics."
   }
 }
